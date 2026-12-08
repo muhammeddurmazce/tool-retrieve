@@ -1,4 +1,4 @@
-from typing import Dict, List
+from typing import Dict, List, Optional, Set
 from langchain_core.documents import Document
 from langchain_core.tools import BaseTool, tool
 
@@ -6,15 +6,54 @@ ALL_TOOLS: Dict[str, BaseTool] = {}
 TOOL_DOMAINS: Dict[str, str] = {}
 TOOL_EXAMPLES: Dict[str, List[str]] = {}
 
+# Gerçek sistemi değiştirmeyen araçlar. Elle tutulan ayrı bir liste yerine
+# register_tool(read_only=True) ile aracın tanımıyla birlikte doldurulur.
+READ_ONLY_TOOLS: Set[str] = set()
 
-def register_tool(domain: str, examples: List[str]):
-    """Aracı LangChain BaseTool olarak sarar; domain ve Multi-Vector örnekleriyle kaydeder."""
+# Vektör indeksine giren metin: yalnızca aracın "ne yaptığı".
+# "Şunun için değildir" notları embedding'e girmez; çünkü embedding modelleri
+# olumsuzlamayı iyi ayırt edemez ve "maaş avansı için DEĞİLDİR" cümlesi aracı
+# "maaş avansı" sorgularına YAKINLAŞTIRIR.
+TOOL_INDEX_TEXT: Dict[str, str] = {}
+
+# Ayırt edici notlar: yalnızca LLM'lerin okuduğu yerlerde kullanılır
+# (bind_tools ile modele giden açıklama ve reranker promptu).
+TOOL_NOT_FOR: Dict[str, str] = {}
+
+
+def register_tool(
+    domain: str,
+    examples: List[str],
+    read_only: bool = False,
+    not_for: Optional[str] = None,
+):
+    """
+    Aracı LangChain BaseTool olarak sarar; domain, Multi-Vector örnekleri,
+    salt-okuma bilgisi ve ayırt edici notla birlikte kaydeder.
+    """
 
     def decorator(func):
         lc_tool = tool(func)
-        ALL_TOOLS[lc_tool.name] = lc_tool
-        TOOL_DOMAINS[lc_tool.name] = domain
-        TOOL_EXAMPLES[lc_tool.name] = examples
+        name = lc_tool.name
+
+        if name in ALL_TOOLS:
+            raise ValueError(f"Araç iki kez kaydedildi: {name}")
+
+        TOOL_INDEX_TEXT[name] = lc_tool.description
+
+        if not_for:
+            TOOL_NOT_FOR[name] = not_for
+            lc_tool.description = (
+                f"{lc_tool.description}\nNot: {not_for}"
+            )
+
+        ALL_TOOLS[name] = lc_tool
+        TOOL_DOMAINS[name] = domain
+        TOOL_EXAMPLES[name] = examples
+
+        if read_only:
+            READ_ONLY_TOOLS.add(name)
+
         return lc_tool
 
     return decorator
@@ -24,19 +63,22 @@ def register_tool(domain: str, examples: List[str]):
 # 1. İK (HR) DOMAIN — 22 ARAÇ
 # ==========================================
 
-@register_tool("hr", ["Bu ayki maaş bilgimi getir", "Bordromu görüntüle", "Hesabıma yatan net maaş ne kadar"])
+@register_tool("hr", ["Bu ayki maaş bilgimi getir", "Bordromu görüntüle", "Hesabıma yatan net maaş ne kadar"], read_only=True,
+               not_for="Maaş avansı (request_salary_advance), banka için resmi maaş yazısı (generate_bank_salary_letter) veya maaş IBAN değişikliği (update_bank_iban) için kullanılmaz.")
 def get_monthly_payroll(month: str) -> str:
     """Çalışanın belirtilen aya ait maaş ve bordro bilgilerini getirir. Format: YYYY-MM"""
     return f"{month} dönemi net maaşınız: 85.000 TL (Bordro onaylandı)."
 
 
-@register_tool("hr", ["Yıllık izin talebi oluştur", "Tatile çıkacağım izin girişi yap", "Senelik izin al"])
+@register_tool("hr", ["Yıllık izin talebi oluştur", "Tatile çıkacağım izin girişi yap", "Senelik izin al"],
+               not_for="Kalan izin gününü göstermez (get_leave_balance). Hastalık, doğum, evlilik ve vefat izinleri için ayrı araçlar vardır.")
 def create_leave_request(start_date: str, end_date: str) -> str:
     """Belirtilen tarihler arasında yıllık izin talebi oluşturur. Format: YYYY-MM-DD"""
     return f"{start_date} - {end_date} tarihleri için yıllık izin talebiniz oluşturuldu (Onay bekliyor)."
 
 
-@register_tool("hr", ["Kaç gün yıllık iznim kaldı", "Kalan izin bakiyemi sorgula", "Mevcut izin hakkım ne kadar"])
+@register_tool("hr", ["Kaç gün yıllık iznim kaldı", "Kalan izin bakiyemi sorgula", "Mevcut izin hakkım ne kadar"], read_only=True,
+               not_for="İzin talebi oluşturmaz (create_leave_request).")
 def get_leave_balance() -> str:
     """Çalışanın kalan yıllık izin gün sayısını getirir."""
     return "Kalan yıllık izin hakkınız: 12 gün."
@@ -54,7 +96,8 @@ def report_sick_leave(start_date: str, report_no: str) -> str:
     return f"{start_date} başlangıçlı {report_no} numaralı sağlık raporu işlendi."
 
 
-@register_tool("hr", ["Ekip izin takvimini görüntüle", "Departmandan kimler izinli kontrol et"])
+@register_tool("hr", ["Ekip izin takvimini görüntüle", "Departmandan kimler izinli kontrol et"], read_only=True,
+               not_for="Çalışanın kendi kalan izin bakiyesini göstermez (get_leave_balance).")
 def get_team_leave_calendar(month: str) -> str:
     """Departmandaki diğer ekip arkadaşlarının o ayki izin takvimini gösterir. Format: YYYY-MM"""
     return f"{month} ayı ekip izin takvimi: Ali (3-5), Ayşe (12-16)."
@@ -72,7 +115,7 @@ def request_overtime(date: str, hours: int) -> str:
     return f"{date} tarihi için {hours} saat fazla mesai kaydı girildi."
 
 
-@register_tool("hr", ["Geçen yıl ne kadar prim aldım", "Performans primi ve ikramiye ödemelerimi listele"])
+@register_tool("hr", ["Geçen yıl ne kadar prim aldım", "Performans primi ve ikramiye ödemelerimi listele"], read_only=True)
 def get_bonus_history(year: int) -> str:
     """Çalışanın belirtilen yılda aldığı prim ve ikramiye ödemelerini listeler."""
     return f"{year} yılında toplam 2 dönem performans primi ödendi."
@@ -84,7 +127,8 @@ def request_remote_work(date: str) -> str:
     return f"{date} tarihi için uzaktan çalışma talebiniz onaylandı."
 
 
-@register_tool("hr", ["Çalışma belgesi al", "Vize için iş yeri çalışma yazısı oluştur", "SGK işe giriş belgesi"])
+@register_tool("hr", ["Çalışma belgesi al", "Vize için iş yeri çalışma yazısı oluştur", "SGK işe giriş belgesi"],
+               not_for="Banka kredisi için gelir/maaş yazısı generate_bank_salary_letter ile alınır.")
 def generate_employment_certificate(purpose: str) -> str:
     """Banka, vize veya resmi kurumlar için ıslak/e-imzalı çalışma belgesi üretir."""
     return f"'{purpose}' amaçlı e-imzalı çalışma belgeniz PDF olarak hazırlandı."
@@ -108,13 +152,13 @@ def request_bereavement_leave(start_date: str, relation: str) -> str:
     return f"{start_date} başlangıçlı ({relation}) vefat izni kaydınız oluşturuldu."
 
 
-@register_tool("hr", ["Aylık vardiya çizelgemi göster", "Hangi gün hangi vardiyadayım"])
+@register_tool("hr", ["Aylık vardiya çizelgemi göster", "Hangi gün hangi vardiyadayım"], read_only=True)
 def get_shift_schedule(month: str) -> str:
     """Çalışanın belirtilen aya ait vardiya ve nöbet çizelgesini getirir. Format: YYYY-MM"""
     return f"{month} vardiya çizelgesi: Hafta içi 09:00-18:00."
 
 
-@register_tool("hr", ["Performans değerlendirme notumu görüntüle", "Yıllık hedef ve yetkinlik puanlarım"])
+@register_tool("hr", ["Performans değerlendirme notumu görüntüle", "Yıllık hedef ve yetkinlik puanlarım"], read_only=True)
 def get_performance_review(year: int) -> str:
     """Belirtilen döneme ait performans değerlendirme puanı ve yönetici geri bildirimini getirir."""
     return f"{year} yılı performans değerlendirme puanınız: 4.4 / 5.0 (Beklentilerin Üstünde)."
@@ -138,19 +182,19 @@ def update_personal_contact_info(phone: str, address: str) -> str:
     return f"Kişisel iletişim bilgileriniz ({phone}) güncellendi."
 
 
-@register_tool("hr", ["Özel sağlık sigortası poliçemi görüntüle", "Tamamlayıcı sağlık sigortası kapsamım ne"])
+@register_tool("hr", ["Özel sağlık sigortası poliçemi görüntüle", "Tamamlayıcı sağlık sigortası kapsamım ne"], read_only=True)
 def get_health_insurance_details() -> str:
     """Çalışanın şirket özel sağlık sigortası poliçe numarası ve kapsam detaylarını getirir."""
     return "Özel Sağlık Sigortası aktif (Poliçe #OSS-88214, Yatarak + Ayakta %100)."
 
 
-@register_tool("hr", ["Terfi ve unvan geçmişimi listele", "Şirketteki pozisyon değişikliklerim"])
+@register_tool("hr", ["Terfi ve unvan geçmişimi listele", "Şirketteki pozisyon değişikliklerim"], read_only=True)
 def get_promotion_history() -> str:
     """Çalışanın şirket içindeki unvan, kademe ve departman değişiklik geçmişini gösterir."""
     return "2023: Uzman -> 2025: Kıdemli Uzman."
 
 
-@register_tool("hr", ["İK yönetmeliğini ve izin politikasını sorgula", "Şirket içi çalışma kuralları neler"])
+@register_tool("hr", ["İK yönetmeliğini ve izin politikasını sorgula", "Şirket içi çalışma kuralları neler"], read_only=True)
 def get_hr_policy_document(topic: str) -> str:
     """Belirtilen konu hakkında güncel İK yönetmeliği ve şirket politikası metnini getirir."""
     return f"'{topic}' konulu güncel İK yönetmeliği (v4.2) özeti hazırlandı."
@@ -160,19 +204,21 @@ def get_hr_policy_document(topic: str) -> str:
 # 2. MAİL (E-POSTA) DOMAIN — 20 ARAÇ
 # ==========================================
 
-@register_tool("mail", ["Bir kişiye yeni e-posta gönder", "Mail at", "Çalışana günaydın veya bilgilendirme maili gönder"])
+@register_tool("mail", ["Bir kişiye yeni e-posta gönder", "Mail at", "Çalışana günaydın veya bilgilendirme maili gönder"],
+               not_for="İleri tarihli gönderim schedule_email, göndermeden kaydetme create_email_draft, mevcut bir maile cevap reply_email ile yapılır.")
 def send_email(recipient: str, subject: str, body: str) -> str:
     """Belirtilen alıcıya (çalışan adı soyadı veya e-posta adresi) anında yeni e-posta gönderir."""
     return f"E-posta başarıyla gönderildi -> Alıcı: {recipient} | Konu: '{subject}' | İçerik: '{body}'"
 
 
-@register_tool("mail", ["Gelen kutusunda e-posta ara", "Bana gelen mailleri kontrol et ve listele"])
+@register_tool("mail", ["Gelen kutusunda e-posta ara", "Bana gelen mailleri kontrol et ve listele"], read_only=True)
 def search_emails(query: str) -> str:
     """Gelen kutusunda belirtilen anahtar kelime veya gönderene göre e-posta arar."""
     return f"'{query}' için 2 e-posta bulundu: [1] 'Aralık Toplantı Notları', [2] 'Proje Takvimi'."
 
 
-@register_tool("mail", ["E-posta taslağı oluştur ve kaydet", "Göndermeden önce taslak mail hazırla"])
+@register_tool("mail", ["E-posta taslağı oluştur ve kaydet", "Göndermeden önce taslak mail hazırla"],
+               not_for="E-postayı göndermez; göndermek için send_email kullanılır.")
 def create_email_draft(recipient: str, subject: str, body: str) -> str:
     """E-postayı göndermeden önce taslaklar klasörüne kaydeder."""
     return f"Taslak kaydedildi -> Alıcı: {recipient} | Konu: '{subject}'."
@@ -190,13 +236,15 @@ def forward_email(email_id: str, recipient: str) -> str:
     return f"{email_id} numaralı e-posta {recipient} adresine iletildi."
 
 
-@register_tool("mail", ["İleri tarihli e-posta planla", "Maili yarın sabah otomatik gönder"])
+@register_tool("mail", ["İleri tarihli e-posta planla", "Maili yarın sabah otomatik gönder"],
+               not_for="Hemen gönderim için send_email kullanılır.")
 def schedule_email(recipient: str, subject: str, body: str, send_at: str) -> str:
     """E-postanın belirtilen ileri tarih ve saatte otomatik gönderilmesini zamanlar."""
     return f"'{subject}' konulu mail {send_at} tarihinde {recipient} adresine gönderilmek üzere planlandı."
 
 
-@register_tool("mail", ["Ofis dışı otomatik yanıt ayarla", "Tatildeyken otomatik mail cevabı aç", "Out of office kur"])
+@register_tool("mail", ["Ofis dışı otomatik yanıt ayarla", "Tatildeyken otomatik mail cevabı aç", "Out of office kur"],
+               not_for="İK sisteminde izin kaydı oluşturmaz (create_leave_request).")
 def set_out_of_office(start_date: str, end_date: str, message: str) -> str:
     """Belirtilen tarihler arasında gelen e-postalara otomatik ofis dışı yanıtı tanımlar."""
     return f"{start_date} - {end_date} arası Ofis Dışı (OOO) otomatik yanıtı aktif edildi."
@@ -223,7 +271,7 @@ def archive_email(email_id: str) -> str:
 @register_tool("mail", ["Maili okundu veya okunmadı olarak işaretle", "Okunmamış durumunu değiştir"])
 def mark_email_read_status(email_id: str, is_read: bool) -> str:
     """Bir e-postanın okundu/okunmadı durumunu günceller."""
-    durum = "okundu"
+    durum = "okundu" if is_read else "okunmadı"
     return f"{email_id} numaralı e-posta '{durum}' olarak işaretlendi."
 
 
@@ -239,13 +287,14 @@ def create_mail_filter_rule(sender: str, target_folder: str) -> str:
     return f"{sender} göndereninden gelen mailler için '{target_folder}' kuralı tanımlandı."
 
 
-@register_tool("mail", ["E-postadaki ek dosyaları listele", "Maildeki PDF ve dokümanları göster"])
+@register_tool("mail", ["E-postadaki ek dosyaları listele", "Maildeki PDF ve dokümanları göster"], read_only=True)
 def list_email_attachments(email_id: str) -> str:
     """Belirtilen e-postanın içindeki ek dosyaların adlarını ve boyutlarını listeler."""
     return f"{email_id} ekleri: teklif_2026.pdf (1.4 MB), tablo.xlsx (320 KB)."
 
 
-@register_tool("mail", ["Spam göndereni engelle", "Bu e-posta adresini kara listeye al"])
+@register_tool("mail", ["Spam göndereni engelle", "Bu e-posta adresini kara listeye al"],
+               not_for="Oltalama veya güvenlik ihlali SOC ekibine report_phishing_email ile bildirilir.")
 def block_email_sender(sender_email: str) -> str:
     """İstenmeyen veya spam gönderen e-posta adresini engellenenler listesine ekler."""
     return f"{sender_email} adresi engellendi ve spam listesine alındı."
@@ -263,7 +312,7 @@ def flag_email_for_followup(email_id: str, due_date: str) -> str:
     return f"{email_id} numaralı e-posta {due_date} için takip bayrağıyla işaretlendi."
 
 
-@register_tool("mail", ["Okunmamış e-postalarımı özetle", "Bugün gelen yeni maillerin sayısını getir"])
+@register_tool("mail", ["Okunmamış e-postalarımı özetle", "Bugün gelen yeni maillerin sayısını getir"], read_only=True)
 def get_unread_emails_summary() -> str:
     """Gelen kutusundaki okunmamış e-postaların sayısını ve son 5 başlığını özetler."""
     return "Toplam 4 okunmamış e-postanız var (En son: 'Q4 Bütçe Gözden Geçirme')."
@@ -285,25 +334,28 @@ def respond_calendar_invite(invite_id: str, response: str) -> str:
 # 3. FİNANS DOMAIN — 20 ARAÇ
 # ==========================================
 
-@register_tool("finance", ["Masraf ve harcama fişi girişi yap", "Müşteri yemeği faturasını masraf olarak gir"])
+@register_tool("finance", ["Masraf ve harcama fişi girişi yap", "Müşteri yemeği faturasını masraf olarak gir"],
+               not_for="Önceden yapılmış harcamanın kaydı içindir; elden nakit ihtiyacı için request_petty_cash kullanılır.")
 def submit_expense_report(amount: float, category: str) -> str:
     """Masraf ve harcama fişi girişi yapar."""
     return f"{category} kategorisinde {amount} TL masraf girişi yapıldı."
 
 
-@register_tool("finance", ["Maaştan nakit avans talebi oluştur", "Acil nakit ihtiyacı için avans çekmek istiyorum"])
+@register_tool("finance", ["Maaştan nakit avans talebi oluştur", "Acil nakit ihtiyacı için avans çekmek istiyorum"],
+               not_for="Aylık maaş veya bordro sorgulamak için kullanılmaz (get_monthly_payroll).")
 def request_salary_advance(amount: float, reason: str) -> str:
     """Çalışan için maaşından kesilmek üzere nakit avans talebi oluşturur."""
     return f"{amount} TL tutarında maaş avans talebiniz alındı."
 
 
-@register_tool("finance", ["Maaşımın yattığı banka hesabını değiştir", "Yeni IBAN numaramı sisteme kaydet"])
+@register_tool("finance", ["Maaşımın yattığı banka hesabını değiştir", "Yeni IBAN numaramı sisteme kaydet"],
+               not_for="Maaş veya bordro bilgisi sorgulamaz (get_monthly_payroll).")
 def update_bank_iban(iban: str) -> str:
     """Maaşın yatacağı banka hesap numarasını (IBAN) günceller."""
     return f"Maaş IBAN bilginiz {iban} olarak güncellendi."
 
 
-@register_tool("finance", ["Bu yıl ne kadar gelir vergisi kesildi", "Yıllık vergi kesintisi dökümünü sorgula", "Kümülatif vergi matrahı belgesi"])
+@register_tool("finance", ["Bu yıl ne kadar gelir vergisi kesildi", "Yıllık vergi kesintisi dökümünü sorgula", "Kümülatif vergi matrahı belgesi"], read_only=True)
 def get_annual_tax_certificate(year: int) -> str:
     """Belirtilen yıla ait gelir vergisi matrahı ve kümülatif vergi belgesini getirir."""
     return f"{year} yılı kümülatif vergi matrahı belgesi hazırlandı."
@@ -321,7 +373,8 @@ def submit_mileage_claim(kilometers: float, route: str) -> str:
     return f"{route} güzergahı ({kilometers} km) için yakıt geri ödeme kaydı oluşturuldu."
 
 
-@register_tool("finance", ["Yurt dışı harcırah talebi oluştur", "Seyahat günlük yevmiye avansı iste"])
+@register_tool("finance", ["Yurt dışı harcırah talebi oluştur", "Seyahat günlük yevmiye avansı iste"],
+               not_for="Uçak bileti ve otel rezervasyonu request_business_travel ile yapılır.")
 def request_travel_per_diem(country: str, days: int) -> str:
     """İş seyahati öncesi günlük harcırah (yevmiye) ödemesi talep eder."""
     return f"{country} ({days} gün) seyahati için harcırah talebiniz onay sürecine alındı."
@@ -339,43 +392,45 @@ def register_new_vendor(company_name: str, tax_id: str) -> str:
     return f"{company_name} (VKN: {tax_id}) için tedarikçi cari kaydı açıldı."
 
 
-@register_tool("finance", ["Satın alma sipariş numarasının durumunu sorgula", "PO ödeme durumuna bak"])
+@register_tool("finance", ["Satın alma sipariş numarasının durumunu sorgula", "PO ödeme durumuna bak"], read_only=True)
 def get_purchase_order_status(po_number: str) -> str:
     """Belirtilen satın alma siparişinin (PO) onay ve ödeme durumunu getirir."""
     return f"{po_number} siparişi onaylandı, ödeme tarihi: Cuma."
 
 
-@register_tool("finance", ["Departman bütçe gerçekleşme raporunu getir", "Bütçe sapma analizi göster"])
+@register_tool("finance", ["Departman bütçe gerçekleşme raporunu getir", "Bütçe sapma analizi göster"], read_only=True)
 def get_department_budget_report(department: str, quarter: str) -> str:
     """Departmanın belirtilen çeyrekteki planlanan ve gerçekleşen bütçe raporunu sunar."""
     return f"{department} {quarter} bütçe kullanımı: %78 gerçekleşme."
 
 
-@register_tool("finance", ["Yemek kartı bakiyemi sorgula", "Sodexo veya Multinet kart yükleme durumu"])
+@register_tool("finance", ["Yemek kartı bakiyemi sorgula", "Sodexo veya Multinet kart yükleme durumu"], read_only=True)
 def get_meal_card_balance() -> str:
     """Çalışanın aylık yemek kartı yükleme tutarını ve kalan bakiyesini gösterir."""
     return "Yemek kartı güncel bakiyeniz: 3.450 TL."
 
 
-@register_tool("finance", ["BES bireysel emeklilik kesintimi görüntüle", "Otomatik katılım fon durumum"])
+@register_tool("finance", ["BES bireysel emeklilik kesintimi görüntüle", "Otomatik katılım fon durumum"], read_only=True)
 def get_pension_contributions() -> str:
     """Çalışanın maaşından yapılan Bireysel Emeklilik (BES) kesinti geçmişini listeler."""
     return "Toplam birikmiş BES katkı tutarınız: 42.600 TL (Aktif)."
 
 
-@register_tool("finance", ["Kasa nakit ödeme talebi aç", "Küçük ofis harcaması için elden nakit iste"])
+@register_tool("finance", ["Kasa nakit ödeme talebi aç", "Küçük ofis harcaması için elden nakit iste"],
+               not_for="Önceden yapılmış harcamanın masraf girişi submit_expense_report ile yapılır.")
 def request_petty_cash(amount: float, description: str) -> str:
     """Küçük acil giderler için şirketin ön kasasından nakit ödeme talebi oluşturur."""
     return f"{amount} TL tutarında kasa nakit talebi (#KASA-112) açıldı."
 
 
-@register_tool("finance", ["Banka kredisi için maaş yazısı al", "Gelir belgesi ve maaş bordro yazısı oluştur"])
+@register_tool("finance", ["Banka kredisi için maaş yazısı al", "Gelir belgesi ve maaş bordro yazısı oluştur"],
+               not_for="Aylık net maaşı öğrenmek için kullanılmaz (get_monthly_payroll). Vize veya resmi kurum için çalışma belgesi generate_employment_certificate ile alınır.")
 def generate_bank_salary_letter(bank_name: str) -> str:
     """Banka kredi başvuruları için imzalı resmi maaş ve gelir belgesi hazırlar."""
     return f"{bank_name} için resmi maaş yazınız oluşturuldu."
 
 
-@register_tool("finance", ["Masraf geri ödemem ne zaman yatacak", "Önceki masraf formlarımın ödeme durumu"])
+@register_tool("finance", ["Masraf geri ödemem ne zaman yatacak", "Önceki masraf formlarımın ödeme durumu"], read_only=True)
 def get_expense_reimbursement_status(claim_id: str) -> str:
     """Gönderilmiş bir masraf formunun onay ve banka ödeme aşamasını sorgular."""
     return f"{claim_id} numaralı masraf formunuz muhasebe onayında, bu hafta ödenecek."
@@ -387,7 +442,7 @@ def transfer_cost_center(expense_id: str, new_cost_center: str) -> str:
     return f"{expense_id} kaydı {new_cost_center} masraf merkezine aktarıldı."
 
 
-@register_tool("finance", ["Kurumsal kredi kartı harcama dökümünü getir", "Bu ayki şirket kartı ekstrem"])
+@register_tool("finance", ["Kurumsal kredi kartı harcama dökümünü getir", "Bu ayki şirket kartı ekstrem"], read_only=True)
 def get_corporate_card_statement(month: str) -> str:
     """Kurumsal kredi kartının belirtilen aya ait harcama ekstresini listeler."""
     return f"{month} kurumsal kart ekstresi toplamı: 14.280 TL (6 işlem)."
@@ -399,7 +454,7 @@ def settle_travel_advance(trip_id: str, total_spent: float) -> str:
     return f"{trip_id} seyahati için {total_spent} TL harcama mahsuplaşması tamamlandı."
 
 
-@register_tool("finance", ["Döviz kuru referans tablosunu getir", "Muhasebe TCMB döviz kurunu sorgula"])
+@register_tool("finance", ["Döviz kuru referans tablosunu getir", "Muhasebe TCMB döviz kurunu sorgula"], read_only=True)
 def get_accounting_fx_rates(date_str: str) -> str:
     """Masraf ve fatura hesaplamalarında kullanılan resmi muhasebe döviz kurlarını getirir."""
     return f"{date_str} muhasebe kurları: USD=38.40 TL, EUR=41.20 TL."
@@ -408,13 +463,15 @@ def get_accounting_fx_rates(date_str: str) -> str:
 # 4. IT DESTEK DOMAIN — 20 ARAÇ
 # ==========================================
 
-@register_tool("it", ["VPN şifremi unuttum sıfırla", "Şirket VPN parolası yenileme bağlantısı gönder"])
+@register_tool("it", ["VPN şifremi unuttum sıfırla", "Şirket VPN parolası yenileme bağlantısı gönder"],
+               not_for="MFA/Authenticator kaydını sıfırlamaz (reset_mfa_device).")
 def reset_vpn_password() -> str:
     """Şirket VPN şifresini sıfırlar."""
     return "VPN şifre sıfırlama bağlantısı e-postanıza gönderildi."
 
 
-@register_tool("it", ["Laptop veya klavye arızası için IT destek kaydı aç", "Donanım arıza bildirimi oluştur", "Bilgisayarım bozuldu"])
+@register_tool("it", ["Laptop veya klavye arızası için IT destek kaydı aç", "Donanım arıza bildirimi oluştur", "Bilgisayarım bozuldu"],
+               not_for="Yazıcı arızası open_printer_support_ticket, mobilya/elektrik/temizlik sorunu open_facility_maintenance_ticket ile bildirilir.")
 def open_it_hardware_ticket(device: str, issue: str) -> str:
     """Bozuk laptop, monitör veya klavye gibi donanım arızaları için IT destek kaydı açar."""
     return f"{device} arızası için IT destek kaydı (#IT-4092) oluşturuldu."
@@ -426,7 +483,8 @@ def request_software_license(software_name: str) -> str:
     return f"{software_name} lisans talebi onay sürecine alındı."
 
 
-@register_tool("it", ["Bilgisayar oturum açma şifremi sıfırla", "Windows Active Directory hesabım kilitlendi"])
+@register_tool("it", ["Bilgisayar oturum açma şifremi sıfırla", "Windows Active Directory hesabım kilitlendi"],
+               not_for="VPN şifresi (reset_vpn_password) veya MFA (reset_mfa_device) için kullanılmaz.")
 def unlock_ad_account(username: str) -> str:
     """Kilitlenen Windows/Active Directory şirket oturum hesabını açar ve şifre sıfırlar."""
     return f"{username} Active Directory hesap kilidi kaldırıldı."
@@ -462,13 +520,15 @@ def request_git_repo_access(repo_name: str) -> str:
     return f"'{repo_name}' reposu için erişim talebiniz açıldı."
 
 
-@register_tool("it", ["İki faktörlü doğrulama MFA sıfırla", "Yeni telefonuma Authenticator kurulumu yap"])
+@register_tool("it", ["İki faktörlü doğrulama MFA sıfırla", "Yeni telefonuma Authenticator kurulumu yap"],
+               not_for="VPN şifresi reset_vpn_password, Windows/AD hesabı unlock_ad_account ile sıfırlanır.")
 def reset_mfa_device() -> str:
     """Telefon değişikliği sonrası İki Faktörlü Doğrulama (MFA/2FA) kaydını sıfırlar."""
     return "MFA sıfırlama QR bağlantısı SMS olarak gönderildi."
 
 
-@register_tool("it", ["Şüpheli oltalama maili bildir", "Phishing veya siber güvenlik ihlali raporla"])
+@register_tool("it", ["Şüpheli oltalama maili bildir", "Phishing veya siber güvenlik ihlali raporla"],
+               not_for="Yalnızca göndereni engellemek için block_email_sender kullanılır.")
 def report_phishing_email(sender: str, subject: str) -> str:
     """Şüpheli oltalama (phishing) e-postasını Siber Güvenlik (SOC) ekibine bildirir."""
     return f"'{subject}' konulu şüpheli mail SOC güvenlik ekibine (#SEC-301) bildirildi."
@@ -510,13 +570,13 @@ def request_video_conferencing_license(platform: str) -> str:
     return f"{platform} pro/webinar lisans talebiniz onaylandı."
 
 
-@register_tool("it", ["Üzerime zimmetli IT cihazlarını listele", "Zimmet envanter kayıtlarımı göster"])
+@register_tool("it", ["Üzerime zimmetli IT cihazlarını listele", "Zimmet envanter kayıtlarımı göster"], read_only=True)
 def get_assigned_it_assets() -> str:
     """Çalışanın üzerine zimmetli laptop, telefon ve donanım seri numaralarını listeler."""
     return "Zimmetli cihazlar: ThinkPad X1 Carbon (#SN-9921), Dell 27' Monitör (#SN-4410)."
 
 
-@register_tool("it", ["Açık IT destek taleplerimin durumunu sorgula", "Önceki arıza kaydım ne aşamada"])
+@register_tool("it", ["Açık IT destek taleplerimin durumunu sorgula", "Önceki arıza kaydım ne aşamada"], read_only=True)
 def get_it_ticket_status(ticket_id: str) -> str:
     """Daha önce açılmış bir IT destek kaydının güncel çözüm durumunu sorgular."""
     return f"{ticket_id} kaydı 'Teknisyen Atandı - İnceleniyor' durumunda."
@@ -531,13 +591,14 @@ def request_software_uninstall(software_name: str) -> str:
 # 5. OFİS & İDARİ İŞLER DOMAIN — 20 ARAÇ
 # ==========================================
 
-@register_tool("office", ["Toplantı odası rezervasyonu yap", "Görüşme için ofiste boş oda ayırt"])
+@register_tool("office", ["Toplantı odası rezervasyonu yap", "Görüşme için ofiste boş oda ayırt"],
+               not_for="Bireysel günlük çalışma masası (hot-desk) için book_hot_desk kullanılır.")
 def book_meeting_room(room_name: str, date: str, start_time: str) -> str:
     """Ofisteki toplantı odalarını belirtilen tarih ve saat için rezerve eder."""
     return f"{room_name} odası {date} {start_time} için ayrıldı."
 
 
-@register_tool("office", ["Bugün şirket yemekhanesinde ne var", "Öğle yemeği menüsünü getir"])
+@register_tool("office", ["Bugün şirket yemekhanesinde ne var", "Öğle yemeği menüsünü getir"], read_only=True)
 def get_cafeteria_menu(date: str) -> str:
     """Şirket yemekhanesinin belirtilen güne ait öğle yemeği menüsünü getirir."""
     return f"{date} menüsü: Mercimek çorbası, İzmir köfte, pilav, cacık."
@@ -549,13 +610,14 @@ def order_office_supplies(item: str, quantity: int) -> str:
     return f"{quantity} adet {item} için kırtasiye talebi oluşturuldu."
 
 
-@register_tool("office", ["İş seyahati için uçak bileti ve otel rezervasyonu yap", "Şehir dışı iş gezisi talebi aç"])
+@register_tool("office", ["İş seyahati için uçak bileti ve otel rezervasyonu yap", "Şehir dışı iş gezisi talebi aç"],
+               not_for="Günlük harcırah/yevmiye ödemesi request_travel_per_diem ile talep edilir.")
 def request_business_travel(city: str, start_date: str, end_date: str) -> str:
     """İş seyahati için uçak bileti ve otel rezervasyon talebi açar."""
     return f"{city} ({start_date} - {end_date}) seyahat talebi oluşturuldu."
 
 
-@register_tool("office", ["Personel servisi güzergah ve saatlerini göster", "Ofisten eve dönüş otobüs saatlerini sorgula"])
+@register_tool("office", ["Personel servisi güzergah ve saatlerini göster", "Ofisten eve dönüş otobüs saatlerini sorgula"], read_only=True)
 def get_shuttle_schedule(route: str) -> str:
     """Şirket personel servislerinin güzergah ve kalkış saatlerini listeler."""
     return f"{route} servisi sabah 07:45'te kalkmakta, akşam 18:15'te ofisten hareket etmektedir."
@@ -567,7 +629,8 @@ def create_visitor_pass(visitor_name: str, date: str) -> str:
     return f"{visitor_name} adına {date} tarihli ziyaretçi kartı oluşturuldu."
 
 
-@register_tool("office", ["Otopark yeri rezerve et", "Aracım için kapalı garaj girişi tanımla"])
+@register_tool("office", ["Otopark yeri rezerve et", "Aracım için kapalı garaj girişi tanımla"],
+               not_for="Şirket havuz aracı kiralamaz (book_company_pool_car).")
 def reserve_parking_spot(plate_number: str, date: str) -> str:
     """Belirtilen araç plakası için şirket otoparkında günlük yer ayırtır."""
     return f"{plate_number} plakalı araç için {date} tarihli otopark yeri (B2-14) ayrıldı."
@@ -579,7 +642,8 @@ def request_courier_shipment(recipient_address: str, package_type: str) -> str:
     return f"'{package_type}' için {recipient_address} adresine kurye kaydı (#KRG-554) açıldı."
 
 
-@register_tool("office", ["Çalışma masası rezerve et", "Hibrit gün için boş hot-desk ayırt"])
+@register_tool("office", ["Çalışma masası rezerve et", "Hibrit gün için boş hot-desk ayırt"],
+               not_for="Toplantı odası rezervasyonu için book_meeting_room kullanılır.")
 def book_hot_desk(floor: str, date: str) -> str:
     """Hibrit çalışanlar için ofiste günlük ortak çalışma masası (hot-desk) rezerve eder."""
     return f"{floor}. katta {date} tarihi için D-24 numaralı masa ayrıldı."
@@ -597,13 +661,15 @@ def request_meeting_catering(room_name: str, guest_count: int) -> str:
     return f"{room_name} odasına {guest_count} kişilik ikram servisi planlandı."
 
 
-@register_tool("office", ["Kayıp personel giriş kartımı yenile", "Turnike yaka kartı basım talebi aç"])
+@register_tool("office", ["Kayıp personel giriş kartımı yenile", "Turnike yaka kartı basım talebi aç"],
+               not_for="Dış misafir giriş kartı create_visitor_pass ile oluşturulur.")
 def request_access_badge_replacement(reason: str) -> str:
     """Kaybolan veya hasar gören ofis giriş/turnike kartının yenilenmesini talep eder."""
     return f"'{reason}' nedeniyle yeni personel giriş kartı basım talebiniz güvenlik birimine iletildi."
 
 
-@register_tool("office", ["Ofis temizlik veya teknik bakım talebi aç", "Kırık sandalye veya lamba arızası bildir"])
+@register_tool("office", ["Ofis temizlik veya teknik bakım talebi aç", "Kırık sandalye veya lamba arızası bildir"],
+               not_for="Bilgisayar ve donanım arızası için open_it_hardware_ticket kullanılır.")
 def open_facility_maintenance_ticket(location: str, issue: str) -> str:
     """Ofis içindeki elektrik, mobilya, su veya temizlik sorunları için tesis bakım kaydı açar."""
     return f"{location} için '{issue}' tesis bakım kaydı (#FAC-219) oluşturuldu."
@@ -639,7 +705,7 @@ def request_document_shredding(floor: str, box_count: int) -> str:
     return f"{floor}. kata {box_count} adet gizli evrak imha kutusu yönlendirildi."
 
 
-@register_tool("office", ["Şube ve bölge ofis adreslerini getir", "Ankara veya İzmir ofis telefonu ne"])
+@register_tool("office", ["Şube ve bölge ofis adreslerini getir", "Ankara veya İzmir ofis telefonu ne"], read_only=True)
 def get_branch_office_directory(city: str) -> str:
     """Şirketin belirtilen şehirdeki şube veya bölge ofisinin adres ve iletişim bilgilerini getirir."""
     return f"{city} Bölge Ofisi: İş Kuleleri Kat 12 | Tel: 0212 555 00 00."
@@ -671,7 +737,8 @@ def build_tool_documents_by_domain() -> Dict[str, List[Document]]:
         docs = by_domain.setdefault(domain, [])
         docs.append(
             Document(
-                page_content=t.description,
+                # Ayırt edici "Not:" satırı olmadan, yalnızca pozitif açıklama.
+                page_content=TOOL_INDEX_TEXT.get(t.name, t.description),
                 metadata={"tool_name": t.name, "domain": domain, "source": "description"},
             )
         )
