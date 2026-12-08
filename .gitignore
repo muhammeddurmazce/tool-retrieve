@@ -1,0 +1,13 @@
+# Model ve sunucu ayarları (iç adresler içerir); örnek için config.example.py
+config.py
+.env
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Embedding önbelleği ve çıktılar
+.tool_index_cache/
+*.log
