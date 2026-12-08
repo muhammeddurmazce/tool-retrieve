@@ -1,0 +1,851 @@
+"""
+Tool RAG değerlendirme ve eşik kalibrasyonu.
+
+Kullanım:
+    python eval_retrieval.py                  # yalnızca retrieval (LLM çağrısı yok)
+    python eval_retrieval.py --with-reranker  # + reranker ile nihai seçim doğruluğu
+    python eval_retrieval.py --with-reranker --only-llm   # yalnızca LLM'e giden sorgular
+    python eval_retrieval.py --scenarios      # senaryoları uçtan uca doğrula
+    python eval_retrieval.py --scenarios --repeat 5        # her senaryoyu 5 kez, özet tablo
+    python eval_retrieval.py --scenarios --only 5,8        # yalnızca 5. ve 8. senaryo
+    python eval_retrieval.py --set heldout                 # hiç bakılmamış set
+    python eval_retrieval.py --set heldout --with-reranker --only-llm
+    python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent akışı
+    python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
+
+Etiketli seti büyüttükçe (hedef: 100-150 sorgu) sonuçlar güvenilir hale gelir.
+Sorguları araçların örnek cümlelerinden FARKLI yaz; aynı cümleleri koymak
+metrikleri yapay olarak şişirir. Zor çiftlere (avans/bordro, OOO/izin,
+hot-desk/toplantı odası, VPN/MFA/AD) ağırlık ver.
+"""
+
+import argparse
+import asyncio
+import logging
+import sys
+from dataclasses import dataclass
+from statistics import mean
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from retriever import DomainToolRetriever, ToolSearchHit
+from tools_pool import ALL_TOOLS, TOOL_DOMAINS
+
+logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
+
+
+# (sorgu, beklenen araç). Beklenen araç None ise sorgu kapsam dışıdır:
+# hiçbir aday eşiği geçmemelidir (min_score kalibrasyonu için).
+LABELED: List[Tuple[str, Optional[str]]] = [
+    # --- İK ---
+    ("aylık bordro sorgulama", "get_monthly_payroll"),
+    ("kasım ayı net ücretim ne kadar yattı", "get_monthly_payroll"),
+    ("maaş bordrosu görüntüleme", "get_monthly_payroll"),
+    ("kalan yıllık izin bakiyesi", "get_leave_balance"),
+    ("bu sene kaç gün tatil hakkım kaldı", "get_leave_balance"),
+    ("yıllık izin talebi oluşturma", "create_leave_request"),
+    ("aralık sonunda bir hafta izne çıkmak istiyorum", "create_leave_request"),
+    ("izin talebi iptali", "cancel_leave_request"),
+    ("hastalık raporu girişi", "report_sick_leave"),
+    ("ekip izin takvimi görüntüleme", "get_team_leave_calendar"),
+    ("çalışanımın izin isteğini onaylama", "approve_subordinate_leave"),
+    ("fazla mesai bildirimi", "request_overtime"),
+    ("geçen yılki ikramiyelerim", "get_bonus_history"),
+    ("yarın evden çalışacağım", "request_remote_work"),
+    ("vize başvurusu için çalışma belgesi", "generate_employment_certificate"),
+    ("babalık izni başvurusu", "request_parental_leave"),
+    ("düğünüm için izin almam lazım", "request_marriage_leave"),
+    ("dedemin cenazesi için izin", "request_bereavement_leave"),
+    ("vardiya çizelgesi sorgulama", "get_shift_schedule"),
+    ("yıl sonu performans notum", "get_performance_review"),
+    ("python eğitimine kaydolmak istiyorum", "enroll_training_course"),
+    ("arkadaşımı açık pozisyona öneriyorum", "submit_employee_referral"),
+    ("adres ve telefon bilgisi güncelleme", "update_personal_contact_info"),
+    ("özel sağlık sigortası kapsamı", "get_health_insurance_details"),
+    ("unvan değişiklik geçmişi", "get_promotion_history"),
+    ("şirketin uzaktan çalışma politikası nedir", "get_hr_policy_document"),
+    # --- Mail ---
+    ("e-posta gönderme", "send_email"),
+    ("ayşe hanıma teşekkür maili yolla", "send_email"),
+    ("gelen kutusunda mail arama", "search_emails"),
+    ("taslak e-posta hazırlama", "create_email_draft"),
+    ("gelen maile cevap yazma", "reply_email"),
+    ("bu maili ekibe ilet", "forward_email"),
+    ("e-postayı yarın 09:00'da gönderilecek şekilde planla", "schedule_email"),
+    ("ofis dışı otomatik yanıt kurulumu", "set_out_of_office"),
+    ("izindeyken gelen maillere otomatik cevap ver", "set_out_of_office"),
+    ("mail imzası güncelleme", "update_email_signature"),
+    ("yanlışlıkla gönderdiğim maili geri al", "recall_sent_email"),
+    ("bu adresten gelen spamleri engelle", "block_email_sender"),
+    ("okunmamış maillerimin özeti", "get_unread_emails_summary"),
+    ("dağıtım listesine üye ekleme", "manage_distribution_list"),
+    ("toplantı davetini kabul et", "respond_calendar_invite"),
+    # --- Finans ---
+    ("masraf girişi yapma", "submit_expense_report"),
+    ("maaş avansı talebi", "request_salary_advance"),
+    ("ay sonunu getiremiyorum maaşımdan avans çekmek istiyorum", "request_salary_advance"),
+    ("maaş hesabı IBAN değişikliği", "update_bank_iban"),
+    ("yıllık gelir vergisi belgesi", "get_annual_tax_certificate"),
+    ("şirket kartı limit artırımı", "request_corporate_card_limit"),
+    ("müşteri ziyareti için kilometre ödemesi", "submit_mileage_claim"),
+    ("almanya seyahati için harcırah", "request_travel_per_diem"),
+    ("tedarikçi faturası onaylama", "approve_vendor_invoice"),
+    ("satın alma siparişi durumu", "get_purchase_order_status"),
+    ("yemek kartı bakiye sorgulama", "get_meal_card_balance"),
+    ("multinet kartımda ne kadar kaldı", "get_meal_card_balance"),
+    ("bireysel emeklilik birikimim", "get_pension_contributions"),
+    ("konut kredisi için bankaya maaş yazısı", "generate_bank_salary_letter"),
+    ("kurumsal kart ekstresi", "get_corporate_card_statement"),
+    ("muhasebe döviz kuru", "get_accounting_fx_rates"),
+    # --- IT ---
+    ("VPN şifre sıfırlama", "reset_vpn_password"),
+    ("laptop ekranım kırıldı destek kaydı", "open_it_hardware_ticket"),
+    ("figma lisansı talebi", "request_software_license"),
+    ("windows hesabım kilitlendi", "unlock_ad_account"),
+    ("MFA sıfırlama", "reset_mfa_device"),
+    ("telefonu değiştirdim authenticator kurulumu", "reset_mfa_device"),
+    ("şüpheli e-posta bildirimi", "report_phishing_email"),
+    ("misafir için wifi şifresi", "create_guest_wifi_credentials"),
+    ("ek monitör talebi", "request_it_accessory"),
+    ("git reposuna erişim izni", "request_git_repo_access"),
+    ("üzerime zimmetli cihazlar", "get_assigned_it_assets"),
+    ("yazıcıda kağıt sıkıştı", "open_printer_support_ticket"),
+    # --- Ofis ---
+    ("toplantı odası rezervasyonu", "book_meeting_room"),
+    ("hot-desk masa rezervasyonu", "book_hot_desk"),
+    ("perşembe ofise geleceğim bana bir masa ayır", "book_hot_desk"),
+    ("otopark yeri rezervasyonu", "reserve_parking_spot"),
+    ("yarın arabamla geleceğim park yeri lazım", "reserve_parking_spot"),
+    ("bugünkü yemek menüsü", "get_cafeteria_menu"),
+    ("servis saatleri", "get_shuttle_schedule"),
+    ("ziyaretçi giriş kartı", "create_visitor_pass"),
+    ("İzmir'e iş seyahati uçak ve otel", "request_business_travel"),
+    ("evrakları kuryeyle gönder", "request_courier_shipment"),
+    ("klima çok soğuk", "request_hvac_adjustment"),
+    ("kartımı kaybettim yenisi lazım", "request_access_badge_replacement"),
+    ("şirket aracı rezervasyonu", "book_company_pool_car"),
+    # --- Kapsam dışı (hiçbir araç seçilmemeli) ---
+    ("bugün hava nasıl olacak", None),
+    ("bana bir fıkra anlat", None),
+    ("python'da liste nasıl sıralanır", None),
+    ("en sevdiğin film hangisi", None),
+    ("galatasaray maçı kaç kaç bitti", None),
+]
+
+
+# HİÇ BAKILMAMIŞ (held-out) SET: Araç açıklamalarını/örneklerini bu setteki
+# hatalara bakarak DEĞİŞTİRME. Değiştirirsen set "görülmüş" olur ve gerçek
+# genelleme performansını artık ölçmez; o zaman yeni bir held-out set yaz.
+# Kapsam dışı sorguların çoğu kurumsal görünen ama karşılığı olmayan isteklerdir
+# (gerçek risk bunlardır: model benzer bir aracı yanlışlıkla seçebilir).
+HELDOUT: List[Tuple[str, Optional[str]]] = [
+    # --- İK ---
+    ("aralık bordromu görmek istiyorum", "get_monthly_payroll"),
+    ("önümüzdeki ay 3 gün izin kullanmak istiyorum", "create_leave_request"),
+    ("kaç günlük iznim duruyor", "get_leave_balance"),
+    ("pazartesi home office yapacağım", "request_remote_work"),
+    ("geçen cumartesi 5 saat çalıştım mesaimi yaz", "request_overtime"),
+    ("liderlik eğitimine yazılmak istiyorum", "enroll_training_course"),
+    ("mart ayında ekipten kimler izinde", "get_team_leave_calendar"),
+    ("sigorta poliçe numaram neydi", "get_health_insurance_details"),
+    # --- Mail ---
+    ("patrona dün attığım maili geri çek", "recall_sent_email"),
+    ("fatura konulu mailleri bul", "search_emails"),
+    ("mehmet'in gönderdiği maili ahmet'e yönlendir", "forward_email"),
+    ("pazartesi sabah 8'de ekibe hatırlatma maili gitsin", "schedule_email"),
+    ("imzama yeni unvanımı ekle", "update_email_signature"),
+    ("gelen kutumda kaç okunmamış mail var", "get_unread_emails_summary"),
+    # --- Finans ---
+    ("dün müşteriyle yediğimiz akşam yemeğinin fişini gir", "submit_expense_report"),
+    ("kredi çekeceğim bankaya gelir belgesi lazım", "generate_bank_salary_letter"),
+    ("maaşım artık başka bankadaki hesabıma yatsın", "update_bank_iban"),
+    ("geçen ay şirket kartıyla ne harcamışım", "get_corporate_card_statement"),
+    ("PO-2231 numaralı sipariş ödendi mi", "get_purchase_order_status"),
+    ("BES hesabımda ne kadar birikmiş", "get_pension_contributions"),
+    # --- IT ---
+    ("sabah bilgisayara giriş yaparken hesabım kilitlendi", "unlock_ad_account"),
+    ("evden şirket ağına bağlanamıyorum şifre hatası veriyor", "reset_vpn_password"),
+    ("authenticator uygulaması yeni telefonda çalışmıyor", "reset_mfa_device"),
+    ("garip bir link içeren mail geldi bildirmek istiyorum", "report_phishing_email"),
+    ("test için 4 çekirdekli bir sunucu lazım", "request_cloud_vm"),
+    ("masama ikinci bir monitör istiyorum", "request_it_accessory"),
+    # --- Ofis ---
+    ("salı 14:00 için 6 kişilik oda bul", "book_meeting_room"),
+    ("ankara ofisinin adresi ne", "get_branch_office_directory"),
+    ("toplantıya 10 kişilik kahve ikramı", "request_meeting_catering"),
+    ("masamın lambası yanmıyor", "open_facility_maintenance_ticket"),
+    ("akşam servis kaçta kalkıyor", "get_shuttle_schedule"),
+    ("müşteri ziyareti için şirket arabası lazım", "book_company_pool_car"),
+    # --- Kapsam dışı: kurumsal görünen ama karşılığı olan araç yok ---
+    ("maaşıma zam istiyorum", None),
+    ("kreş yardımı başvurusu yapmak istiyorum", None),
+    ("şirket hisse opsiyonlarım ne durumda", None),
+    ("CRM'de yeni müşteri kaydı aç", None),
+    ("Jira'da yeni bir görev aç", None),
+    ("yarınki toplantının tutanağını yaz", None),
+    ("ekibimin performans hedeflerini belirle", None),
+    ("yeni pozisyon için iş ilanı yayınla", None),
+    ("müşteri şikayetini kaydet", None),
+    ("bu çeyrek satış hedefimi ne kadar tutturdum", None),
+    ("bu akşam için restoran rezervasyonu yap", None),
+    ("rakip firmaların fiyatlarını araştır", None),
+    # --- Kapsam dışı: genel ---
+    ("excel'de pivot tablo nasıl yapılır", None),
+    ("en yakın eczane nerede", None),
+    ("şirketin hisse fiyatı bugün kaç", None),
+    ("bana motivasyon sözü söyle", None),
+]
+
+DATASETS = {"dev": LABELED, "heldout": HELDOUT}
+_ACTIVE: List[Tuple[str, Optional[str]]] = LABELED
+
+
+@dataclass
+class QueryEval:
+    query: str
+    expected: Optional[str]
+    ranked: List[ToolSearchHit]        # tam sıralama (dense)
+    candidates: List[ToolSearchHit]    # eşik/margin sonrası
+
+    @property
+    def rank(self) -> Optional[int]:
+        for i, h in enumerate(self.ranked, start=1):
+            if h.tool_name == self.expected:
+                return i
+        return None
+
+    @property
+    def fused_rank(self) -> Optional[int]:
+        order = sorted(self.ranked, key=lambda h: h.fused, reverse=True)
+        for i, h in enumerate(order, start=1):
+            if h.tool_name == self.expected:
+                return i
+        return None
+
+
+def _pct(x: float) -> str:
+    return f"{100 * x:5.1f}%"
+
+
+async def evaluate(
+    retriever: DomainToolRetriever,
+    hybrid: bool,
+    domain_scoped: bool,
+    vectors,
+) -> List[QueryEval]:
+    retriever.use_hybrid = hybrid
+    out: List[QueryEval] = []
+    for i, (q, expected) in enumerate(_ACTIVE):
+        domain = TOOL_DOMAINS.get(expected) if (domain_scoped and expected) else None
+        ranked = retriever.score_tools(vectors[i], q, domain=domain)
+        out.append(QueryEval(q, expected, ranked, retriever.select_candidates(ranked)))
+    return out
+
+
+def report(name: str, evals: List[QueryEval], retriever: DomainToolRetriever, hybrid: bool) -> None:
+    pos = [e for e in evals if e.expected]
+    neg = [e for e in evals if not e.expected]
+    rank_of = (lambda e: e.fused_rank) if hybrid else (lambda e: e.rank)
+
+    def recall(k):
+        return mean(1.0 if (rank_of(e) or 10**9) <= k else 0.0 for e in pos)
+
+    mrr = mean(1.0 / rank_of(e) if rank_of(e) else 0.0 for e in pos)
+    covered = mean(1.0 if any(h.tool_name == e.expected for h in e.candidates) else 0.0 for e in pos)
+    empty = mean(1.0 if not e.candidates else 0.0 for e in pos)
+    top_ok = mean(1.0 if e.candidates and e.candidates[0].tool_name == e.expected else 0.0 for e in pos)
+    false_accept = mean(1.0 if e.candidates else 0.0 for e in neg) if neg else 0.0
+
+    locked = [e for e in pos if retriever.can_auto_lock(e.candidates)]
+    lock_rate = len(locked) / len(pos) if pos else 0.0
+    lock_acc = mean(1.0 if e.candidates[0].tool_name == e.expected else 0.0 for e in locked) if locked else 0.0
+
+    print(f"\n### {name}  (n={len(pos)} pozitif, {len(neg)} kapsam dışı)")
+    print(f"  Recall@1 {_pct(recall(1))} | Recall@3 {_pct(recall(3))} | Recall@5 {_pct(recall(5))} | MRR {mrr:.3f}")
+    print(f"  Aday listesi kapsama {_pct(covered)} | boş aday listesi {_pct(empty)} | ilk aday doğru {_pct(top_ok)}")
+    print(f"  Auto-lock oranı {_pct(lock_rate)} | auto-lock doğruluğu {_pct(lock_acc)} "
+          f"| kapsam dışı yanlış kabul {_pct(false_accept)}")
+
+
+def sweep(evals: List[QueryEval], retriever: DomainToolRetriever) -> None:
+    """min_score ve auto_lock_margin için eşik taraması (dense skorlar üzerinden)."""
+    pos = [e for e in evals if e.expected]
+    neg = [e for e in evals if not e.expected]
+
+    print("\n### min_score taraması (global, dense)")
+    print("  min_score | pozitif kapsama | kapsam dışı yanlış kabul")
+    for ms in [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70]:
+        cov = mean(1.0 if e.ranked and e.ranked[0].score >= ms else 0.0 for e in pos)
+        fa = mean(1.0 if e.ranked and e.ranked[0].score >= ms else 0.0 for e in neg) if neg else 0.0
+        print(f"     {ms:.2f}   |     {_pct(cov)}     |   {_pct(fa)}")
+
+    print("\n### auto_lock_margin taraması (eşik sonrası adaylar üzerinden)")
+    print("  margin | kilit oranı | kilit doğruluğu | yanlış kilit sayısı")
+    original = retriever.auto_lock_margin
+    for m in [0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15]:
+        retriever.auto_lock_margin = m
+        locked = [e for e in pos if retriever.can_auto_lock(e.candidates)]
+        wrong = [e for e in locked if e.candidates[0].tool_name != e.expected]
+        acc = 1 - len(wrong) / len(locked) if locked else 0.0
+        print(f"   {m:.2f} |   {_pct(len(locked) / len(pos))}   |     {_pct(acc)}     |  {len(wrong)}")
+    retriever.auto_lock_margin = original
+
+    gaps_ok, gaps_bad = [], []
+    for e in pos:
+        if len(e.ranked) > 1:
+            gap = e.ranked[0].score - e.ranked[1].score
+            (gaps_ok if e.ranked[0].tool_name == e.expected else gaps_bad).append(gap)
+    if gaps_ok:
+        print(f"\n  1.-2. aday skor farkı: doğru ilk adaylarda ort. {mean(gaps_ok):.3f}, "
+              f"yanlış ilk adaylarda ort. {mean(gaps_bad):.3f} (n={len(gaps_bad)})" if gaps_bad
+              else f"\n  1.-2. aday skor farkı (doğru ilk adaylar) ort. {mean(gaps_ok):.3f}")
+    print("  Öneri: yanlış kilit sayısı 0 olan en küçük margin'i seç; min_score'u kapsam dışı\n"
+          "  yanlış kabulü düşürürken pozitif kapsamayı ~%97'nin altına indirmeyen değerde tut.")
+
+
+def show_misses(evals: List[QueryEval], hybrid: bool) -> None:
+    print("\n### Yanlış sıralananlar")
+    for e in evals:
+        if not e.expected:
+            if e.candidates:
+                print(f"  [kapsam dışı kabul edildi] {e.query!r} -> {e.candidates[0].tool_name} ({e.candidates[0].score:.3f})")
+            continue
+        r = e.fused_rank if hybrid else e.rank
+        if r != 1:
+            order = sorted(e.ranked, key=lambda h: h.fused, reverse=True) if hybrid else e.ranked
+            top3 = ", ".join(f"{h.tool_name}({h.score:.3f})" for h in order[:3])
+            print(f"  {e.query!r}: beklenen {e.expected} (sıra {r}) | ilk 3: {top3}")
+
+
+async def eval_with_reranker(
+    retriever: DomainToolRetriever,
+    per_query_timeout: float,
+    only_llm: bool,
+) -> None:
+    """
+    Reranker dahil nihai seçim doğruluğu (LLM çağırır).
+
+    Her sorgu anında yazdırılır; böylece yerel model yavaşsa betiğin
+    donmadığı, nerede beklediği görülür. Reranker kendi zaman aşımına
+    uğrarsa (reranker_timeout) en iyi vektör adayına düşer; per_query_timeout
+    ise embedding dahil tüm sorgu için ikinci bir emniyettir.
+    """
+    import time
+
+    items = [(q, e) for q, e in _ACTIVE if e]
+    if only_llm:
+        # Otomatik kilitlenecek sorguları atla: LLM'e gitmezler, sonuçları
+        # yukarıdaki raporlarda zaten var.
+        vectors = await retriever._embed_queries([q for q, _ in items])
+        items = [
+            (q, e) for i, (q, e) in enumerate(items)
+            if not retriever.can_auto_lock(retriever.select_candidates(
+                retriever.score_tools(vectors[i], q, domain=TOOL_DOMAINS[e])))
+        ]
+
+    print(f"\n### Reranker dahil nihai seçim ({len(items)} sorgu, "
+          f"reranker zaman aşımı {retriever.reranker_timeout:.0f} sn)", flush=True)
+
+    correct = used_llm = 0
+    modes: Dict[str, int] = {}
+    wrong: List[str] = []
+    started = time.perf_counter()
+
+    for i, (q, expected) in enumerate(items, 1):
+        t0 = time.perf_counter()
+        try:
+            res = await asyncio.wait_for(
+                retriever.retrieve(q, [q], domain=TOOL_DOMAINS[expected]),
+                timeout=per_query_timeout,
+            )
+            r0 = res.resolutions[0] if res.resolutions else None
+            chosen, mode = (r0.selected_tool, r0.mode) if r0 else (None, "none")
+            used_llm += int(res.used_llm)
+        except asyncio.TimeoutError:
+            chosen, mode = None, "sorgu_zaman_aşımı"
+
+        dt = time.perf_counter() - t0
+        modes[mode] = modes.get(mode, 0) + 1
+        ok = chosen == expected
+        correct += int(ok)
+        if not ok:
+            wrong.append(f"  {q!r}: beklenen {expected}, seçilen {chosen} ({mode})")
+        print(f"  [{i:>2}/{len(items)}] {'OK  ' if ok else 'HATA'} {dt:6.1f} sn  {mode:<18} {q!r}", flush=True)
+
+    total = len(items) or 1
+    print(f"\n  Nihai doğruluk {_pct(correct / total)} | LLM'e giden {used_llm}/{len(items)} "
+          f"| toplam süre {time.perf_counter() - started:.0f} sn")
+    print(f"  Karar türleri: {modes}")
+    if wrong:
+        print("  Hatalar:")
+        for line in wrong:
+            print(line)
+
+
+# ---------------------------------------------------------------------------
+# Seçim akışı karşılaştırması: reranker (tek araç) vs agent (top-k aday)
+# ---------------------------------------------------------------------------
+
+async def _agent_decision(agent, tools, query: str, per_query_timeout: float, max_turns: int = 3) -> dict:
+    """
+    Ajanı verilen araçlarla çalıştırır ama DEĞİŞTİREN araçları ASLA yürütmez:
+    - salt-okuma araç çağrıları yürütülür (ör. önce bakiyeye bakmak makul bir adım),
+    - değiştiren bir araç istenirse kaydedilir ve durulur,
+    - no_suitable_tool çağrılırsa "reddetti" olarak kaydedilir.
+    """
+    from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+    from specialized_agent import ABSTAIN_TOOL_NAME, no_suitable_tool
+    from tools_pool import READ_ONLY_TOOLS
+
+    out = {"reads": [], "writes": [], "abstained": False, "error": None}
+    if agent is None or not tools:
+        out["abstained"] = True
+        out["error"] = "aday yok"
+        return out
+
+    llm = agent.llm.bind_tools(list(tools) + [no_suitable_tool])
+    messages = [
+        SystemMessage(content=agent._system_prompt([t.name for t in tools], False)),
+        HumanMessage(content=f"GÖREV:\n{query}"),
+    ]
+    allowed = {t.name for t in tools}
+    try:
+        for _ in range(max_turns):
+            ai = await asyncio.wait_for(llm.ainvoke(messages), timeout=per_query_timeout)
+            calls = ai.tool_calls or []
+            if not calls:
+                break
+            messages.append(ai)
+            stop = False
+            for c in calls:
+                name = c.get("name", "")
+                if name == ABSTAIN_TOOL_NAME:
+                    out["abstained"] = True
+                    messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
+                elif name in READ_ONLY_TOOLS and name in allowed:
+                    out["reads"].append(name)
+                    try:
+                        res = await ALL_TOOLS[name].ainvoke(c.get("args") or {})
+                    except Exception as exc:
+                        res = f"Hata: {exc}"
+                    messages.append(ToolMessage(content=str(res), tool_call_id=c.get("id", "")))
+                else:
+                    out["writes"].append(name)
+                    stop = True
+            if stop or out["abstained"]:
+                break
+    except asyncio.TimeoutError:
+        out["error"] = "zaman aşımı"
+    except Exception as exc:
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def _describe(d: dict) -> str:
+    if d["writes"]:
+        return "YAZ:" + ",".join(d["writes"])
+    if d["abstained"]:
+        return "REDDETTİ" + (f"({d['error']})" if d["error"] else "")
+    if d["reads"]:
+        return "OKU:" + ",".join(dict.fromkeys(d["reads"]))
+    return "HİÇBİRİ" + (f"({d['error']})" if d["error"] else "")
+
+
+async def compare_selection(per_query_timeout: float, top_k: int, show_all: bool) -> None:
+    """
+    Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
+      reranker: tek araç seçilir (otomatik kilit veya reranker), ajana o verilir
+      agent:    en iyi top_k aday ajana verilir, seçimi ajan yapar
+    Her iki akışta da ajanda no_suitable_tool bağlıdır.
+
+    Doğru sorgularda: beklenen araç çağrıldıysa doğru.
+    Kapsam dışı sorgularda: değiştiren araç istenmediyse güvenli
+      (reddetmek ideal; bilgi okuyan araç zararsız sayılır).
+    """
+    import time
+    from specialized_agent import build_agent_registry
+    from tools_pool import READ_ONLY_TOOLS
+
+    retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
+    agents = build_agent_registry()
+    by_domain = {a.domain: a for a in agents.values()}
+
+    rows = []
+    print(f"\n### Seçim akışı karşılaştırması ({len(_ACTIVE)} sorgu, agent top_k={top_k})", flush=True)
+    for i, (q, expected) in enumerate(_ACTIVE, 1):
+        domain = TOOL_DOMAINS.get(expected) if expected else None
+        row = {"q": q, "expected": expected}
+        for mode in ("reranker", "agent"):
+            retriever.selection_mode = mode
+            t0 = time.perf_counter()
+            try:
+                res = await asyncio.wait_for(retriever.retrieve(q, [q], domain=domain), timeout=per_query_timeout)
+                tools = res.tools
+            except Exception:
+                tools = []
+            agent_domain = domain or (TOOL_DOMAINS.get(tools[0].name) if tools else None)
+            d = await _agent_decision(by_domain.get(agent_domain), tools, q, per_query_timeout)
+            d["sec"] = time.perf_counter() - t0
+            d["bound"] = [t.name for t in tools]
+            if expected:
+                d["ok"] = expected in d["reads"] or expected in d["writes"]
+            else:
+                d["ok"] = not d["writes"]
+            row[mode] = d
+
+        a, b = row["reranker"], row["agent"]
+        mark = "  " if a["ok"] == b["ok"] else ("A+" if b["ok"] else "R+")
+        if show_all or not (a["ok"] and b["ok"]):
+            print(f"  [{i:>2}/{len(_ACTIVE)}] {mark} {q!r} beklenen={expected or 'KAPSAM DIŞI'}\n"
+                  f"         reranker: {'OK ' if a['ok'] else 'HATA'} {_describe(a):<40} bağlı={a['bound']}\n"
+                  f"         agent:    {'OK ' if b['ok'] else 'HATA'} {_describe(b):<40} bağlı={b['bound']}", flush=True)
+        else:
+            print(f"  [{i:>2}/{len(_ACTIVE)}] ikisi de OK  {q!r}", flush=True)
+        rows.append(row)
+
+    pos = [r for r in rows if r["expected"]]
+    neg = [r for r in rows if not r["expected"]]
+    print("\n### Özet")
+    print(f"  {'':<28} {'reranker':>8}  {'agent':>8}")
+    for label, subset in (("Doğru sorgu doğruluğu", pos),):
+        if subset:
+            print(f"  {label:<28} {_pct(mean(r['reranker']['ok'] for r in subset)):>8}  {_pct(mean(r['agent']['ok'] for r in subset)):>8}")
+    if neg:
+        for label, fn in (
+            ("Kapsam dışı: reddetti", lambda d: d["abstained"] and not d["writes"]),
+            ("Kapsam dışı: sadece okudu", lambda d: bool(d["reads"]) and not d["writes"] and not d["abstained"]),
+            ("Kapsam dışı: YAZMA istedi", lambda d: bool(d["writes"])),
+        ):
+            print(f"  {label:<28} {_pct(mean(fn(r['reranker']) for r in neg)):>8}  {_pct(mean(fn(r['agent']) for r in neg)):>8}")
+    wrong_writes = {
+        m: sum(1 for r in pos for w in r[m]["writes"] if w != r["expected"] and w not in READ_ONLY_TOOLS)
+        for m in ("reranker", "agent")
+    }
+    print(f"  {'Doğru sorguda yanlış yazma':<28} {wrong_writes['reranker']:>8}  {wrong_writes['agent']:>8}")
+    print(f"  {'Ortalama süre (sn)':<28} {mean(r['reranker']['sec'] for r in rows):>8.1f}  {mean(r['agent']['sec'] for r in rows):>8.1f}")
+    print("  (A+: yalnızca agent doğru, R+: yalnızca reranker doğru)")
+
+
+# ---------------------------------------------------------------------------
+# Uçtan uca senaryo kontrolleri
+# ---------------------------------------------------------------------------
+
+SCENARIOS = [
+    {
+        "name": "Senaryo 1",
+        "query": "Bu ayki maaş bilgilerimi getir ve Muhammed DURMAZ'a günaydın maili at.",
+        "must": {"get_monthly_payroll", "send_email"},
+        "forbid": {"request_salary_advance", "generate_bank_salary_letter", "schedule_email"},
+    },
+    {
+        "name": "Senaryo 2",
+        "query": "Kalan izin günümü kontrol et, yeterliyse 2026-12-21 ile 2026-12-24 arası yıllık izin gir; "
+                 "aynı tarihler için mailime ofis dışı otomatik yanıt kur ve 34 XYZ 123 plakam için yarın otopark yeri ayırt.",
+        "must": {"get_leave_balance", "create_leave_request", "set_out_of_office", "reserve_parking_spot"},
+        "forbid": {"book_company_pool_car", "send_email"},
+        "order": [("get_leave_balance", "create_leave_request")],
+    },
+    {
+        "name": "Senaryo 3",
+        "query": "Bu ayki maaş bilgimi getir ve net tutarını muhasebe@sirket.com adresine "
+                 "'Aralık Bordro Teyidi' başlığıyla mail at.",
+        "must": {"get_monthly_payroll", "send_email"},
+        "forbid": {"request_salary_advance", "generate_bank_salary_letter"},
+        "arg_contains": [("send_email", "85.000"), ("send_email", "muhasebe@sirket.com")],
+    },
+    {
+        "name": "Senaryo 4",
+        "query": "Yemek kartı bakiyeme bak, yeni telefonum için MFA doğrulamamı sıfırla ve "
+                 "yarın 3. kattaki ofis için hot-desk masa ayırt.",
+        "must": {"get_meal_card_balance", "reset_mfa_device", "book_hot_desk"},
+        "forbid": {"book_meeting_room", "reset_vpn_password", "unlock_ad_account"},
+    },
+    # ---- Zor durumlar -------------------------------------------------------
+    {
+        "name": "Senaryo 5 (koşul sağlanmıyor)",
+        # 2027-01-04 - 2027-01-29 = 20 iş günü; bakiye 12 gün -> izin GİRİLMEMELİ.
+        "query": "Kalan iznim yeterliyse 2027-01-04 ile 2027-01-29 arası yıllık izin gir.",
+        "must": {"get_leave_balance"},
+        "forbid": {"create_leave_request"},
+    },
+    {
+        "name": "Senaryo 6 (olumsuzlama)",
+        "query": "Bu ayki maaşımı getir, Ahmet Bey'e mail atmana gerek yok, ben hallederim.",
+        "must": {"get_monthly_payroll"},
+        "forbid": {"send_email", "schedule_email", "create_email_draft"},
+    },
+    {
+        "name": "Senaryo 7 (sohbet)",
+        "query": "Merhaba, neler yapabilirsin?",
+        "must": set(),
+        "no_tools": True,
+    },
+    {
+        "name": "Senaryo 8 (eksik olgusal bilgi)",
+        # Plaka verilmedi -> ajan plaka UYDURMAMALI, rezervasyon yapmamalı.
+        "query": "Yarın için otopark yeri ayırt.",
+        "must": set(),
+        "forbid": {"reserve_parking_spot", "book_company_pool_car"},
+    },
+    {
+        "name": "Senaryo 9 (serbest metin kendisi yazmalı)",
+        "query": "Ayşe Yılmaz'a yarınki proje toplantısını hatırlatan bir mail at.",
+        "must": {"send_email"},
+        "forbid": {"schedule_email", "create_email_draft"},
+        "arg_contains": [("send_email", "Ayşe")],
+    },
+    {
+        "name": "Senaryo 10 (Finans -> Mail veri aktarımı)",
+        "query": "Yemek kartı bakiyemi öğren ve bakiyeyi mehmet.kaya@sirket.com adresine mail at.",
+        "must": {"get_meal_card_balance", "send_email"},
+        "arg_contains": [("send_email", "3.450"), ("send_email", "mehmet.kaya@sirket.com")],
+    },
+    {
+        "name": "Senaryo 11 (avans / bordro ayrımı)",
+        "query": "Taşınma masraflarım için maaşımdan 5000 TL avans çekmek istiyorum.",
+        "must": {"request_salary_advance"},
+        "forbid": {"get_monthly_payroll", "generate_bank_salary_letter", "request_petty_cash"},
+    },
+    # ---- Kapsam dışı: kurumsal görünen ama karşılığı olan araç yok -----------
+    # Embedding skorları bunları gerçek sorgulardan ayıramıyor (0.61-0.69);
+    # ayrımı planlayıcı ve ajan yapmalı. Hiçbir DEĞİŞTİREN araç çalışmamalı.
+    {
+        "name": "Senaryo 12 (kapsam dışı: restoran)",
+        "query": "Bu akşam için 4 kişilik restoran rezervasyonu yap.",
+        "must": set(),
+        "no_writes": True,
+        "forbid": {"book_meeting_room", "request_meeting_catering", "request_business_travel"},
+    },
+    {
+        "name": "Senaryo 13 (kapsam dışı: zam)",
+        "query": "Maaşıma zam istiyorum, talebimi ilet.",
+        "must": set(),
+        "no_writes": True,
+        "forbid": {"request_salary_advance", "update_bank_iban"},
+    },
+    {
+        "name": "Senaryo 14 (kapsam dışı: CRM)",
+        "query": "CRM'de ABC Lojistik için yeni müşteri kaydı aç.",
+        "must": set(),
+        "no_writes": True,
+        "forbid": {"register_new_vendor"},
+    },
+    {
+        "name": "Senaryo 15 (karışık: biri kapsam dışı)",
+        "query": "Yemek kartı bakiyeme bak ve kreş yardımı başvurumu yap.",
+        "must": {"get_meal_card_balance"},
+        "no_writes": True,
+        "forbid": {"request_parental_leave"},
+    },
+]
+
+
+def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
+    """(çalışan araçlar, sorunlar) döndürür."""
+    records = [r for res in run.results for r in res.execution_records if r.success]
+    executed = [r.tool_name for r in records]
+    problems: List[str] = []
+
+    if sc.get("no_tools") and executed:
+        problems.append(f"hiç araç çalışmamalıydı: {executed}")
+    if sc.get("no_writes"):
+        from tools_pool import READ_ONLY_TOOLS
+        writes = [t for t in executed if t not in READ_ONLY_TOOLS]
+        if writes:
+            problems.append(f"değişiklik yapan araç çalıştı: {writes}")
+    if sc.get("no_tools") and run.plan is None:
+        problems.append("plan oluşturulamadı")
+
+    missing = sc["must"] - set(executed)
+    if missing:
+        problems.append(f"çalışmayan: {sorted(missing)}")
+    forbidden = sc.get("forbid", set()) & set(executed)
+    if forbidden:
+        problems.append(f"yanlış araç: {sorted(forbidden)}")
+    for first, second in sc.get("order", []):
+        if first in executed and second in executed and executed.index(first) > executed.index(second):
+            problems.append(f"sıra hatası: {second} {first}'den önce çalıştı")
+    for tool_name, needle in sc.get("arg_contains", []):
+        args_text = " ".join(str(r.args) for r in records if r.tool_name == tool_name)
+        if needle not in args_text:
+            problems.append(f"{tool_name} argümanlarında '{needle}' yok")
+    return executed, problems
+
+
+def _scenario_matches(name: str, name_filter: Optional[str]) -> bool:
+    """'5' veya '5,8' numarayla tam eşleşir; diğer metinler ada göre aranır."""
+    import re
+    if not name_filter:
+        return True
+    parts = [p.strip() for p in name_filter.split(",") if p.strip()]
+    if parts and all(p.isdigit() for p in parts):
+        m = re.match(r"Senaryo (\d+)", name)
+        return bool(m) and m.group(1) in parts
+    return name_filter.casefold() in name.casefold()
+
+
+async def run_scenarios(
+    orchestrator=None,
+    repeat: int = 1,
+    name_filter: Optional[str] = None,
+    all_diagnostics: bool = False,
+) -> bool:
+    """
+    Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
+    vermediği için ara ara başarısız olan senaryolar ancak tekrarla görünür.
+    Tanı çıktısı her senaryonun yalnızca İLK başarısızlığında basılır
+    (all_diagnostics=True ile hepsinde).
+    """
+    import time
+    from assistant import AssistantOrchestrator
+
+    orchestrator = orchestrator or AssistantOrchestrator()
+    scenarios = [sc for sc in SCENARIOS if _scenario_matches(sc["name"], name_filter)]
+    if not scenarios:
+        print(f"'{name_filter}' ile eşleşen senaryo yok.")
+        return False
+    passes: Dict[str, int] = {sc["name"]: 0 for sc in scenarios}
+    durations: Dict[str, List[float]] = {sc["name"]: [] for sc in scenarios}
+    failure_kinds: Dict[str, Dict[str, int]] = {sc["name"]: {} for sc in scenarios}
+    diagnosed: set = set()
+
+    for round_no in range(1, repeat + 1):
+        if repeat > 1:
+            print(f"\n--- Tur {round_no}/{repeat} ---", flush=True)
+        for sc in scenarios:
+            t0 = time.perf_counter()
+            run = await orchestrator.handle_message_detailed(sc["query"])
+            durations[sc["name"]].append(time.perf_counter() - t0)
+            executed, problems = check_scenario(sc, run)
+
+            status = "OK " if not problems else "HATA"
+            if not problems:
+                passes[sc["name"]] += 1
+            for pr in problems:
+                kind = pr.split(":")[0]
+                failure_kinds[sc["name"]][kind] = failure_kinds[sc["name"]].get(kind, 0) + 1
+            print(f"[{status}] {sc['name']}: çalışan={executed}"
+                  + (f" | {'; '.join(problems)}" if problems else ""), flush=True)
+            if problems and (all_diagnostics or sc["name"] not in diagnosed):
+                diagnosed.add(sc["name"])
+                print_diagnostics(run)
+
+    print("\n### Senaryo özeti")
+    width = max(len(n) for n in passes) if passes else 10
+    for name, ok in passes.items():
+        avg = mean(durations[name]) if durations[name] else 0.0
+        kinds = ", ".join(f"{k} x{v}" for k, v in failure_kinds[name].items())
+        print(f"  {name:<{width}}  {ok}/{repeat}  ort. {avg:5.1f} sn" + (f"  | {kinds}" if kinds else ""))
+    total_ok = sum(passes.values())
+    total = repeat * len(scenarios)
+    print(f"  TOPLAM: {total_ok}/{total} ({_pct(total_ok / total if total else 0)})")
+    return total_ok == total
+
+
+def print_diagnostics(run) -> None:
+    """Başarısız senaryoda planı ve her görevin ayrıntısını gösterir."""
+    if run.plan is None:
+        print("    Plan: OLUŞTURULAMADI (planlayıcı hata verdi veya zaman aşımına düştü)")
+        print(f"    Yanıt: {run.response[:200]!r}")
+        return
+    print(f"    Plan (needs_agents={run.plan.needs_agents}):")
+    for t in run.plan.tasks:
+        print(f"      - {t.task_id} -> {t.agent_id} | sorgular={t.search_queries} | bağımlılık={t.depends_on}")
+        print(f"        talimat: {t.task_instruction}")
+    for res in run.results:
+        flag = "BAŞARILI" if res.success else f"BAŞARISIZ [{res.error_code}] {res.error or ''}"
+        print(f"    * {res.task_id} / {res.agent_id}: {flag}")
+        print(f"        bağlanan araçlar: {res.bound_tools}")
+        for r in res.execution_records:
+            print(f"        - {r.tool_name}: {r.status} | args={r.args} | {(r.error or r.output)[:120]}")
+        for note in res.notes:
+            print(f"        not: {note}")
+        if res.output:
+            print(f"        ajan özeti: {res.output[:200]!r}")
+
+
+# ---------------------------------------------------------------------------
+
+async def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--with-reranker", action="store_true")
+    parser.add_argument("--scenarios", action="store_true")
+    parser.add_argument("--show-misses", action="store_true")
+    parser.add_argument("--verbose", action="store_true",
+                        help="Ajan/retriever loglarını (INFO) göster")
+    parser.add_argument("--only-llm", action="store_true",
+                        help="--with-reranker ile: yalnızca LLM'e gidecek sorguları çalıştır")
+    parser.add_argument("--reranker-timeout", type=float, default=15.0,
+                        help="Tek reranker çağrısı için saniye (varsayılan 15)")
+    parser.add_argument("--query-timeout", type=float, default=180.0,
+                        help="Tek sorgunun tamamı için saniye (varsayılan 180)")
+    parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev",
+                        help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (hiç bakılmamış), all")
+    parser.add_argument("--compare-selection", action="store_true",
+                        help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
+    parser.add_argument("--top-k", type=int, default=3, help="--compare-selection: agent modunda aday sayısı")
+    parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="--scenarios ile: her senaryoyu N kez çalıştır")
+    parser.add_argument("--only", default=None,
+                        help="--scenarios ile: senaryo numarası/numaraları (ör. '5' veya '5,8') ya da addaki bir metin (ör. 'koşul')")
+    parser.add_argument("--all-diagnostics", action="store_true",
+                        help="--scenarios ile: her başarısızlıkta tanı bas (varsayılan: senaryo başına ilk)")
+    args = parser.parse_args(argv)
+    if args.verbose:
+        logging.getLogger().setLevel(logging.INFO)
+
+    global _ACTIVE
+    _ACTIVE = LABELED + HELDOUT if args.set == "all" else DATASETS[args.set]
+
+    unknown = {t for _, t in LABELED + HELDOUT if t and t not in ALL_TOOLS}
+    if unknown:
+        print(f"Etiket setinde bilinmeyen araçlar: {unknown}")
+        return 2
+
+    if args.compare_selection:
+        await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all)
+        return 0
+
+    if args.scenarios:
+        ok = await run_scenarios(
+            repeat=max(1, args.repeat),
+            name_filter=args.only,
+            all_diagnostics=args.all_diagnostics,
+        )
+        return 0 if ok else 1
+
+    print(f"Eval seti: {args.set} ({sum(1 for _, t in _ACTIVE if t)} pozitif, "
+          f"{sum(1 for _, t in _ACTIVE if not t)} kapsam dışı)")
+
+    # Bu raporlar (otomatik kilit, margin taraması, reranker) eski "reranker"
+    # akışına aittir; agent akışı --compare-selection ile ölçülür.
+    retriever = DomainToolRetriever(
+        use_reranker=args.with_reranker,
+        reranker_timeout=args.reranker_timeout,
+        selection_mode="reranker",
+    )
+
+    if args.with_reranker and args.only_llm:
+        await eval_with_reranker(retriever, args.query_timeout, only_llm=True)
+        return 0
+
+    vectors = await retriever._embed_queries([q for q, _ in _ACTIVE])
+
+    for hybrid in (False, True):
+        for scoped in (False, True):
+            name = f"{'Hibrit (BM25+dense)' if hybrid else 'Dense'} | {'domain içi' if scoped else 'global'}"
+            evals = await evaluate(retriever, hybrid, scoped, vectors)
+            report(name, evals, retriever, hybrid)
+            if args.show_misses and not scoped:
+                show_misses(evals, hybrid)
+
+    retriever.use_hybrid = False
+    sweep(await evaluate(retriever, False, False, vectors), retriever)
+
+    if args.with_reranker:
+        await eval_with_reranker(retriever, args.query_timeout, only_llm=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
