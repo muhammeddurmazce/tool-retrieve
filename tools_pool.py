@@ -190,7 +190,8 @@ def reply_email(email_id: str, reply_body: str) -> str:
     return f"{email_id} numaralı e-postaya yanıt gönderildi."
 
 @register_tool("mail", ["Gelen maili başka birine ilet", "E-postayı forward et",
-                        "Aldığım bir e-postayı başka bir adrese aktar", "Gelen e-postayı yöneticime ilet"])
+                        "Aldığım bir e-postayı başka bir adrese aktar", "Gelen e-postayı yöneticime ilet",
+                        "Okuduğum e-postayı hukuk müşavirliğine yönlendir"])
 def forward_email(email_id: str, recipient: str) -> str:
     """Mevcut bir e-postayı ekleriyle birlikte başka bir alıcıya yönlendirir (forward)."""
     return f"{email_id} numaralı e-posta {recipient} adresine iletildi."
@@ -295,7 +296,8 @@ def update_bank_iban(iban: str) -> str:
     """Maaşın yatacağı banka hesap numarasını (IBAN) günceller."""
     return f"Maaş IBAN bilginiz {iban} olarak güncellendi."
 
-@register_tool("finance", ["Bu yıl ne kadar gelir vergisi kesildi", "Yıllık vergi kesintisi dökümünü sorgula", "Kümülatif vergi matrahı belgesi"], read_only=True)
+@register_tool("finance", ["Bu yıl ne kadar gelir vergisi kesildi", "Yıllık vergi kesintisi dökümünü sorgula", "Kümülatif vergi matrahı belgesi"], read_only=True,
+               not_for="Bankaya verilecek gelir veya maaş yazısı için kullanılmaz (generate_bank_salary_letter).")
 def get_annual_tax_certificate(year: int) -> str:
     """Belirtilen yıla ait gelir vergisi matrahı ve kümülatif vergi belgesini getirir."""
     return f"{year} yılı kümülatif vergi matrahı belgesi hazırlandı."

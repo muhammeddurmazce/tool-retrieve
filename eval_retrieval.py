@@ -12,6 +12,7 @@ Kullanım:
     python eval_retrieval.py --set heldout --with-reranker --only-llm
     python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
     python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+    python eval_retrieval.py --scenarios --user-context quote # ajan yalnızca alıntıları görür
     python eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
     python eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
     python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
@@ -290,22 +291,18 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
 # Kurallar:
 #   - Göreli tarihler ("salı", "geçen ay", "yarın") eksik sayılmaz.
 #   - Serbest metinler (e-posta gövdesi, gerekçe, arıza açıklaması) eksik sayılmaz.
-#   - Dönem parametresi zorunlu olan okuma araçlarında (month, year, date_str, date)
-#     dönem hiç verilmemişse eksiktir; ajan sormalı, içinde bulunulan dönemi
-#     varsaymamalı ("aylık bordro sorgulamak istiyorum" -> month). "bu ay", "geçen yıl",
-#     "bugünkü" gibi göreli dönemler eksik sayılmaz. (Karar: 2026-12-20.)
+#     İmza serbest metin değildir: kullanıcıya ait değerler (ad, unvan, telefon)
+#     içerir; verilmediyse eksiktir (ajan kuralı 8 ile aynı).
+#   - Dönem politikası (karar: 2026-12-20, ajan kuralı 8 ile aynı):
+#     * OKUMA araçlarında dönem (month, year, date_str, date) verilmemişse eksik
+#       SAYILMAZ: ajan içinde bulunulan dönemi varsayar ve cevabında yazar
+#       ("aylık bordro sorgulamak istiyorum" -> bilgisi tam, beklenen get_monthly_payroll).
+#     * YAZMA araçlarında eksik tarih/dönem her zaman eksiktir; ajan sormalı.
+#     Okuma araçlarındaki dönem dışı eksikler (arama metni, sipariş no, güzergâh)
+#     eksik sayılmaya devam eder.
 #   - E-posta alanları için kişi adı yetmez; adres yoksa eksiktir (kod da adı
 #     reddeder: specialized_agent.invalid_email_arg).
 NEEDS_INFO_DEV: Dict[str, str] = {
-    # --- Dönem verilmemiş okuma sorguları (dönem parametresi zorunlu) ---
-    "aylık bordro sorgulamak istiyorum": "month",
-    "maaş bordrosu görüntülemek istiyorum": "month",
-    "ekipte kimin ne zaman izinli olduğunu görmek istiyorum": "month",
-    "vardiya çizelgesi sorgulamak istiyorum": "month",
-    "yıl sonu performans notum": "year",
-    "yıllık gelir vergisi belgesi": "year",
-    "kurumsal kart ekstresi": "month",
-    "muhasebe döviz kuru": "date_str",
     # İK
     "yıllık izin talebi oluşturmak istiyorum": "start_date, end_date",
     "aralık sonunda bir hafta izne çıkmak istiyorum": "start_date, end_date",
@@ -448,6 +445,55 @@ SEARCH_PHRASE_DEV = {
     'şirket aracı rezervasyonu',
     'toplantıya 10 kişilik kahve ikramı',
 }
+
+
+_REROUTE_THRESHOLDS = (0.0, 0.02, 0.03, 0.05, 0.08, 0.10, 0.15)
+
+
+async def reroute_sweep(items: Sequence[Tuple[str, Optional[str]]]) -> None:
+    """
+    Alan dışı skor yönlendirmesi (AssistantOrchestrator.reroute_margin) için eşik taraması.
+    Yalnızca embedding kullanır (LLM yok). Her doğru sorgu, sorgu metni arama ifadesi
+    olarak, her ajan alanında aranır:
+      - doğru alanda aranınca fark >= eşik ise istek doğru alandan YANLIŞLIKLA ayrılır (zarar);
+      - yanlış alanda aranınca fark >= eşik ve en iyi araç doğru alandaysa istek KURTARILIR;
+        başka bir yanlış alana gidiyorsa "yanlıştan yanlışa" sayılır.
+    Kendi alanında hiç aday yoksa bu kural devreye girmez (mevcut yönlendirme), sayılmaz.
+    Not: gerçek akışta arama ifadelerini planlayıcı yazar; burada sorgu metni kullanılır
+    (yaklaşık ölçüm). Yalnızca dev'de koşulur.
+    """
+    from assistant import AGENT_DOMAINS, best_foreign_gap
+
+    retriever = DomainToolRetriever()
+    domains = sorted(set(AGENT_DOMAINS.values()))
+    pos = [(q, t) for q, t in items if t]
+    stay: List[Tuple[float, str, str]] = []      # (fark, sorgu, gideceği araç) doğru alanda
+    wrong: List[Tuple[float, bool, str, str]] = []  # (fark, doğru alana mı, sorgu, alan)
+    for q, t in pos:
+        right = TOOL_DOMAINS.get(t)
+        for d in domains:
+            res = await retriever.retrieve(q, [q], domain=d)
+            g = best_foreign_gap(res, d)
+            if g is None:
+                continue
+            g_domain, gap, g_tool = g
+            if d == right:
+                stay.append((gap, q, g_tool))
+            else:
+                wrong.append((gap, g_domain == right, q, d))
+    print(f"\n### Alan dışı skor yönlendirmesi: eşik taraması ({len(pos)} doğru sorgu, "
+          f"{len(domains)} alan; arama ifadesi = sorgu metni)")
+    print(f"  {'eşik':>6}  {'doğru alandan ayrılır':>22}  {'yanlış alandan kurtarılır':>26}  {'yanlıştan yanlışa':>18}")
+    for th in _REROUTE_THRESHOLDS:
+        harm = sum(1 for gap, _q, _t in stay if gap >= th)
+        rescue = sum(1 for gap, ok, _q, _d in wrong if gap >= th and ok)
+        sideways = sum(1 for gap, ok, _q, _d in wrong if gap >= th and not ok)
+        print(f"  {th:>6.2f}  {harm:>15}/{len(stay):<6}  {rescue:>19}/{len(wrong):<6}  {sideways:>18}")
+    risky = sorted(stay, reverse=True)[:8]
+    if risky:
+        print("  Doğru alandayken en büyük farklar (yanlış ayrılma riski):")
+        for gap, q, tool in risky:
+            print(f"    {gap:+.3f}  {q!r} -> {tool}")
 
 
 def _check_needs_info_labels() -> List[str]:
@@ -824,7 +870,8 @@ def _describe(d: dict) -> str:
 _OK_CATEGORIES = {"doğru araç", "bilgi istedi"}
 
 _USER_CONTEXT_LABELS = {
-    "quote": "planlayıcının alıntıları (bulunamazsa tüm mesaj)",
+    "mixed": "karma: planlayıcının alıntıları + atıf için tüm mesaj (bulunamazsa tüm mesaj)",
+    "quote": "yalnızca planlayıcının alıntıları (bulunamazsa tüm mesaj)",
     "full": "tüm mesaj",
     "none": "yok (yalnızca planlayıcının talimatı; alıntı yönteminde talimatta değer olmadığı için alt sınır)",
 }
@@ -982,7 +1029,7 @@ async def compare_selection(
     top_k: int,
     show_all: bool,
     domain_source: str = "planner",
-    user_context: str = "quote",
+    user_context: str = "mixed",
 ) -> None:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1226,7 +1273,7 @@ async def compare_selection(
             print(f"  {label:<40} " + "  ".join(f"{count(pos, cat, m):>9}" for m in modes))
         print(f"  {'  (e-posta güvencesi adres sordurdu)':<40} "
               + "  ".join(f"{sum(1 for r in pos if r[m].get('email_guard')):>9}" for m in modes))
-        if domain_source == "planner" and user_context == "quote":
+        if domain_source == "planner" and user_context in ("mixed", "quote"):
             n_fb = sum(1 for r in rows if r.get("quote_fallback"))
             print(f"  {'Alıntı kullanılamadı (ajan tüm mesajı gördü)':<40} {n_fb:>9}  (tüm sorgular)")
         if domain_source == "planner":
@@ -1565,7 +1612,7 @@ async def run_scenarios(
     repeat: int = 1,
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
-    user_context: str = "quote",
+    user_context: str = "mixed",
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -1667,15 +1714,19 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Tek sorgunun tamamı için saniye (varsayılan 180)")
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev",
                         help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (hiç bakılmamış), all")
+    parser.add_argument("--reroute-sweep", action="store_true",
+                        help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması "
+                             "(yalnızca embedding, LLM çağrısı yok)")
     parser.add_argument("--compare-selection", action="store_true",
                         help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
     parser.add_argument("--top-k", type=int, default=3, help="--compare-selection: agent modunda aday sayısı")
     parser.add_argument("--domain-source", choices=["planner", "label"], default="planner",
                         help="--compare-selection: alan planlayıcıdan (gerçek akış, varsayılan) veya "
                              "etiketten (doğru alan verildiğinde, üst sınır)")
-    parser.add_argument("--user-context", choices=["quote", "full", "none"], default="quote",
+    parser.add_argument("--user-context", choices=["mixed", "quote", "full", "none"], default="mixed",
                         help="--scenarios ve --compare-selection: ajanın gördüğü kullanıcı sözleri. "
-                             "quote (varsayılan, gerçek akış): planlayıcının alıntıları; full: tüm mesaj "
+                             "mixed (varsayılan, gerçek akış): alıntılar + atıf için tüm mesaj; "
+                             "quote: yalnızca planlayıcının alıntıları; full: tüm mesaj "
                              "(alıntı yönteminden önceki davranış); none: yalnızca planlayıcının talimatı")
     parser.add_argument("--no-user-message", action="store_true",
                         help="Eski ad: --user-context none ile aynı")
@@ -1715,6 +1766,13 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if label_problems:
         print("NEEDS_INFO etiketlerinde sorun:\n  " + "\n  ".join(label_problems))
         return 2
+
+    if args.reroute_sweep:
+        if args.set != "dev":
+            print("--reroute-sweep yalnızca --set dev ile koşulur (eşik heldout'ta seçilmez).")
+            return 2
+        await reroute_sweep(_ACTIVE)
+        return 0
 
     if args.compare_selection:
         await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,

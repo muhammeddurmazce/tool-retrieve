@@ -494,9 +494,17 @@ ZORUNLU YÜRÜTME KURALLARI:
      çağırdığın bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
      question) çağır. "salı", "pazartesi" gibi gün adlarını en yakın gelecek gün olarak çöz;
      bunlar için soru sorma.
-   - SERBEST METİNLER (e-posta gövdesi, ofis dışı yanıt mesajı, imza, açıklama/gerekçe):
-     verilmediyse görevin amacına uygun, kısa ve profesyonel bir Türkçe metni kendin yaz ve
-     işlemi yap. Bunun için soru sorma.
+   - DÖNEM (ay, yıl, tarih) yalnızca bilgi GETİREN (okuma) araçlarda istisnadır: kullanıcı
+     dönem belirtmediyse içinde bulunulan dönemi (bu ay, bu yıl, bugün) kullan ve son
+     cevabında hangi dönemi varsaydığını açıkça yaz. Kayıt oluşturan, gönderen veya
+     değiştiren (yazma) araçlarda eksik tarih/dönem dahil hiçbir olgusal değer varsayılmaz;
+     her zaman sor.
+   - SERBEST METİNLER yalnızca senin kendin yazabileceğin içeriklerdir (e-posta gövdesi, ofis
+     dışı yanıt mesajı, açıklama/gerekçe): verilmediyse görevin amacına uygun, kısa ve
+     profesyonel bir Türkçe metni kendin yaz ve işlemi yap. Bunun için soru sorma.
+     Kullanıcıya ait değerler (ad-soyad, unvan, departman, adres, telefon, numara) serbest
+     metin değildir; bunları içermesi gereken bir metin (ör. e-posta imzası) için kullanıcı bu
+     değerleri vermediyse metni yer tutucularla uydurma, {NEEDS_INFO_TOOL_NAME} ile sor.
 9. "Bugün", "yarın", "bu ay" gibi göreli tarihleri {TIMEZONE_NAME} saat dilimine göre çöz ve
    araçlara ISO biçiminde gönder.
 10. Aynı aracı aynı argümanlarla tekrar çağırma.
@@ -520,12 +528,24 @@ ZORUNLU YÜRÜTME KURALLARI:
                 f"{CONDITION_TOOL_NAME} çağır):\n{condition}"
             )
         if user_quotes:
+            has_full = bool(user_message and user_message.strip())
+            source = ("buradan (gerekirse aşağıdaki tüm mesajdan, yalnızca atıf için)"
+                      if has_full else "yalnızca buradan")
             user_payload += (
-                "\n\nKULLANICININ BU İŞLE İLGİLİ SÖZLERİ (mesajından birebir alıntı). Olgusal "
-                "değerleri (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, numara, ay/yıl) "
-                "yalnızca buradan ve önceki adımların verisinden al; GÖREV metninde olup burada "
-                "olmayan bir değeri kullanma:\n" + "\n".join(f"- \"{q}\"" for q in user_quotes)
+                "\n\nKULLANICININ BU İŞLE İLGİLİ SÖZLERİ (mesajından birebir alıntı; ana kaynak). "
+                "Olgusal değerleri (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, numara, "
+                f"ay/yıl) {source} ve önceki adımların verisinden al; GÖREV metninde olup "
+                "kullanıcının sözlerinde olmayan bir değeri kullanma:\n"
+                + "\n".join(f"- \"{q}\"" for q in user_quotes)
             )
+            if has_full:
+                user_payload += (
+                    "\n\nKULLANICININ TÜM MESAJI (yalnızca atıf çözmek için: alıntıda bir değer başka "
+                    "bir yere gönderme yapıyorsa -ör. \"aynı günlere\", \"o adrese\"- ya da mesajda "
+                    "açıkça bu işe ait söylenmiş ortak bir değer -ör. cümlenin başındaki tarih- alıntıda "
+                    "kalmamışsa, değeri buradan al. Mesajdaki diğer işler başka adımlara verildi, "
+                    "onları yapma; bu işe ait olmayan bir değeri bu işe taşıma):\n" + user_message.strip()
+                )
         elif user_message and user_message.strip() != task_instruction.strip():
             user_payload += (
                 "\n\nKULLANICININ ORİJİNAL MESAJI (yalnızca GÖREV'deki eksik ayrıntıları -tarih, "

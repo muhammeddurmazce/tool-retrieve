@@ -110,6 +110,10 @@ class QueryResolution:
     searched_scope: str = "global"   # domain adı veya "global"
     used_global_fallback: bool = False
     candidates: List[str] = field(default_factory=list)   # agent modunda ajana verilen adaylar
+    # Domain-öncelikli aramada iki listenin en iyi adayı (aday filtresinden sonra); alan
+    # dışı skor yönlendirmesi (AssistantOrchestrator.reroute_margin) bunları karşılaştırır.
+    domain_top: Optional[ToolSearchHit] = None
+    global_top: Optional[ToolSearchHit] = None
 
 
 @dataclass
@@ -526,7 +530,8 @@ class DomainToolRetriever:
         """Domain-öncelikli arama + global yedek."""
         if not domain:
             hits = self.select_candidates(self.score_tools(query_vector, sub_query))
-            return QueryResolution(query=sub_query, hits=hits, searched_scope="global")
+            return QueryResolution(query=sub_query, hits=hits, searched_scope="global",
+                                   global_top=hits[0] if hits else None)
 
         domain_hits = self.select_candidates(
             self.score_tools(query_vector, sub_query, domain=domain)
@@ -544,12 +549,14 @@ class DomainToolRetriever:
             ):
                 use_global = True
 
+        tops = dict(domain_top=domain_hits[0] if domain_hits else None,
+                    global_top=global_hits[0] if global_hits else None)
         if use_global:
             return QueryResolution(
                 query=sub_query, hits=global_hits,
-                searched_scope="global", used_global_fallback=True,
+                searched_scope="global", used_global_fallback=True, **tops,
             )
-        return QueryResolution(query=sub_query, hits=domain_hits, searched_scope=domain)
+        return QueryResolution(query=sub_query, hits=domain_hits, searched_scope=domain, **tops)
 
     # --------------------------------------------------------------- reranker
 
