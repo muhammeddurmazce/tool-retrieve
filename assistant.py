@@ -317,9 +317,9 @@ Planlama Kuralları:
    (ör. müşteriye fiyat teklifi hazırlamak, web sitesine duyuru koymak, halı saha kiralamak,
    araç muayenesi randevusu almak, hukuki danışmanlık istemek) plana EKLEME ve benzer görünen bir
    ajana zorla atama. Benzer kelime içermesi yetmez: "halı saha kiralamak" toplantı odası ayırtmak
-   değildir, "araç muayenesi randevusu" havuz aracı kiralamak değildir. Mesajın tamamı kapsam
-   dışıysa needs_agents=true ve tasks=[] döndür; kapsam dışı kısmı asistan kullanıcıya ayrıca
-   bildirecek.
+   değildir, "araç muayenesi randevusu" havuz aracı kiralamak değildir. Mesajın bir kısmı kapsam
+   dışıysa yalnızca o kısmı atla, diğer işlemleri planla. Mesajın tamamı kapsam dışıysa
+   needs_agents=true ve tasks=[] döndür; kapsam dışı kısmı asistan kullanıcıya ayrıca bildirecek.
 {self._context_rules(context)}{self._plan_format_rules()}
 <kullanici_mesaji>
 {user_query}
