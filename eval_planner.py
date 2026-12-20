@@ -48,6 +48,24 @@ def _rel(days: int) -> str:
     return (now_local().date() + timedelta(days=days)).isoformat()
 
 
+def _span(weeks_ahead: int, length_days: int, offset_days: int = 0) -> Tuple[str, str]:
+    """Bugünden sonraki ilk pazartesiden weeks_ahead hafta (+offset_days gün) sonra başlayan aralık.
+    Sabit tarih kullanılmaz; setler zamanla geçmişte kalmaz."""
+    from specialized_agent import now_local
+    today = now_local().date()
+    start = (today + timedelta(days=(7 - today.weekday()) % 7 or 7)
+             + timedelta(weeks=weeks_ahead, days=offset_days))
+    return start.isoformat(), (start + timedelta(days=length_days - 1)).isoformat()
+
+
+_TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
+              "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def _tr_month(iso: str) -> str:
+    return _TR_MONTHS[int(iso[5:7]) - 1]
+
+
 # ---------------------------------------------------------------------------
 # Veri seti
 #   actions: beklenen işlemler. Her işlem:
@@ -60,6 +78,15 @@ def _rel(days: int) -> str:
 # ---------------------------------------------------------------------------
 
 def _dev_set() -> List[dict]:
+    # Tarihler çalıştırma gününe göredir (sabit tarih yok).
+    leave_a, leave_b = _span(6, 5)          # pazartesi-cuma
+    room_day = _span(0, 1, 1)[0]            # salı
+    team_day = _span(3, 1, 1)[0]            # salı
+    trip_a, trip_b = _span(10, 5)           # pazartesi-cuma
+    abroad_a, abroad_b = _span(7, 5, 2)     # çarşamba-pazar (5 gün)
+    car_day = _span(1, 1, 3)[0]             # perşembe
+    long_a, long_b = _span(16, 5)           # pazartesi-cuma
+    galata_day = _span(0, 1, 3)[0]          # perşembe
     return [
         {"q": "Bu ayın bordrosunu getir ve net tutarı ayse.kaya@sirket.com adresine mail at.",
          "actions": [{"tool": "get_monthly_payroll"},
@@ -67,16 +94,16 @@ def _dev_set() -> List[dict]:
         {"q": "Yarın evden çalışacağım, home office talebimi gir ve ekip@sirket.com adresine bilgi maili at.",
          "actions": [{"tool": "request_remote_work", "contains": [_rel(1)]},
                      {"tool": "send_email", "contains": ["ekip@sirket.com"]}]},
-        {"q": "Kalan iznim 5 günden fazlaysa 2027-02-02 ile 2027-02-06 arası izin gir.",
+        {"q": f"Kalan iznim 5 günden fazlaysa {leave_a} ile {leave_b} arası izin gir.",
          "actions": [{"tool": "get_leave_balance"},
                      {"tool": "create_leave_request", "after": ["get_leave_balance"], "cond": True,
-                      "contains": ["2027-02-02", "2027-02-06"]}]},
+                      "contains": [leave_a, leave_b]}]},
         {"q": "Yemek kartı bakiyeme ve BES birikimime bak.",
          "actions": [{"tool": "get_meal_card_balance"}, {"tool": "get_pension_contributions"}]},
         {"q": "VPN şifremi sıfırla, bir de yeni telefonuma authenticator kurmam gerekiyor, MFA'mı sıfırla.",
          "actions": [{"tool": "reset_vpn_password"}, {"tool": "reset_mfa_device"}]},
-        {"q": "2026-12-22 saat 14:00 için Boğaziçi odasını ayır ve odaya 8 kişilik kahve ikramı ayarla.",
-         "actions": [{"tool": "book_meeting_room", "contains": ["Boğaziçi", "2026-12-22", "14:00"]},
+        {"q": f"{room_day} saat 14:00 için Boğaziçi odasını ayır ve odaya 8 kişilik kahve ikramı ayarla.",
+         "actions": [{"tool": "book_meeting_room", "contains": ["Boğaziçi", room_day, "14:00"]},
                      {"tool": "request_meeting_catering", "contains": ["8"]}]},
         {"q": "Maaşıma zam istiyorum ve kalan izin günümü söyle.",
          "actions": [{"tool": "get_leave_balance"}]},
@@ -99,10 +126,10 @@ def _dev_set() -> List[dict]:
          "actions": [{"tool": "get_corporate_card_statement"},
                      {"tool": "request_corporate_card_limit", "after": ["get_corporate_card_statement"], "cond": True,
                       "contains": ["20.000"]}]},
-        {"q": "Ocak ayı ekip izin takvimine bak, 2027-01-12'de ekipten kimse izinli değilse o gün için yıllık izin gir.",
+        {"q": f"{_tr_month(team_day)} ayı ekip izin takvimine bak, {team_day} tarihinde ekipten kimse izinli değilse o gün için yıllık izin gir.",
          "actions": [{"tool": "get_team_leave_calendar"},
                      {"tool": "create_leave_request", "after": ["get_team_leave_calendar"], "cond": True,
-                      "contains": ["2027-01-12"]}]},
+                      "contains": [team_day]}]},
         {"q": "Bana yarınki yemekhane menüsünü söyle ve Excel'de pivot tablo yapmayı anlat.",
          "actions": [{"tool": "get_cafeteria_menu", "contains": [_rel(1)]}]},
         {"q": "2026 performans notumu getir, sonucu ik@sirket.com'a gönder, sonra Liderlik 101 eğitimine kaydol.",
@@ -111,16 +138,16 @@ def _dev_set() -> List[dict]:
                      {"tool": "enroll_training_course", "contains": ["Liderlik 101"]}]},
         {"q": "Bu ayki maaşımı ve net maaşımı göster.",
          "actions": [{"tool": "get_monthly_payroll"}]},
-        {"q": "Tatile çıkıyorum: 2027-03-01 ile 2027-03-05 arası izin gir, aynı tarihlere mailime ofis dışı yanıtı kur.",
-         "actions": [{"tool": "create_leave_request", "contains": ["2027-03-01", "2027-03-05"]},
-                     {"tool": "set_out_of_office", "contains": ["2027-03-01", "2027-03-05"]}]},
+        {"q": f"Tatile çıkıyorum: {trip_a} ile {trip_b} arası izin gir, aynı tarihlere mailime ofis dışı yanıtı kur.",
+         "actions": [{"tool": "create_leave_request", "contains": [trip_a, trip_b]},
+                     {"tool": "set_out_of_office", "contains": [trip_a, trip_b]}]},
         # heldout'tan taşındı: bu hataya bakılarak planlayıcı kuralı değiştirildi.
-        {"q": "Almanya'ya 2027-02-10 ile 2027-02-14 arası iş seyahati talebi aç ve 5 günlük harcırah iste.",
-         "actions": [{"tool": "request_business_travel", "contains": ["2027-02-10", "2027-02-14"]},
+        {"q": f"Almanya'ya {abroad_a} ile {abroad_b} arası iş seyahati talebi aç ve 5 günlük harcırah iste.",
+         "actions": [{"tool": "request_business_travel", "contains": [abroad_a, abroad_b]},
                      {"tool": "request_travel_per_diem", "contains": ["Almanya"]}]},
-        {"q": "Ankara ofisinin adresini bul ve 2027-01-07 için Ankara ofisi ziyaretinde kullanmak üzere şirket aracı ayır.",
+        {"q": f"Ankara ofisinin adresini bul ve {car_day} için Ankara ofisi ziyaretinde kullanmak üzere şirket aracı ayır.",
          "actions": [{"tool": "get_branch_office_directory"},
-                     {"tool": "book_company_pool_car", "contains": ["2027-01-07"]}]},
+                     {"tool": "book_company_pool_car", "contains": [car_day]}]},
         # ===== Eski heldout (2026-12-20): prompt örnekleriyle örtüştüğü için dev'e taşındı. =====
         {"q": "aralık bordrom ne kadar, rakamı muhasebe@sirket.com a da yolla",
          "actions": [{"tool": "get_monthly_payroll"},
@@ -128,10 +155,10 @@ def _dev_set() -> List[dict]:
         {"q": "Hastalandım, R-5521 numaralı raporum bugün başlıyor; raporu sisteme gir ve müdürüm selin.ak@sirket.com'a haber ver.",
          "actions": [{"tool": "report_sick_leave", "contains": ["R-5521", _rel(0)]},
                      {"tool": "send_email", "contains": ["selin.ak@sirket.com"]}]},
-        {"q": "İznim yetiyorsa 2027-04-19 ile 2027-04-23 arası izne çıkayım.",
+        {"q": f"İznim yetiyorsa {long_a} ile {long_b} arası izne çıkayım.",
          "actions": [{"tool": "get_leave_balance"},
                      {"tool": "create_leave_request", "after": ["get_leave_balance"], "cond": True,
-                      "contains": ["2027-04-19", "2027-04-23"]}]},
+                      "contains": [long_a, long_b]}]},
         {"q": "Bilgisayara giriş yapamıyorum hesabım kilitlendi, kullanıcı adım mdurmaz. Bir de misafirim Ali Veli için 4 saatlik wifi şifresi lazım.",
          "actions": [{"tool": "unlock_ad_account", "contains": ["mdurmaz"]},
                      {"tool": "create_guest_wifi_credentials", "contains": ["Ali Veli"]}]},
@@ -156,9 +183,9 @@ def _dev_set() -> List[dict]:
                      {"tool": "block_email_sender", "contains": ["hediye-kazan.biz"]}]},
         {"q": "Bordromu getirme, sadece bu yılki toplam vergi kesintimi göster.",
          "actions": [{"tool": "get_annual_tax_certificate"}]},
-        {"q": "RZ-45 numaralı oda rezervasyonunu iptal et ve yerine 2026-12-24 10:00 için Galata odasını ayır.",
+        {"q": f"RZ-45 numaralı oda rezervasyonunu iptal et ve yerine {galata_day} 10:00 için Galata odasını ayır.",
          "actions": [{"tool": "cancel_meeting_room_booking", "contains": ["RZ-45"]},
-                     {"tool": "book_meeting_room", "contains": ["Galata", "2026-12-24"]}]},
+                     {"tool": "book_meeting_room", "contains": ["Galata", galata_day]}]},
         {"q": "Geçen sene kaç para prim almışım, terfi geçmişim de nasıl?",
          "actions": [{"tool": "get_bonus_history"}, {"tool": "get_promotion_history"}]},
         {"q": "Zimmetimdeki cihazları listele, aralarında monitör yoksa ek monitör talep et.",
@@ -186,11 +213,15 @@ def _heldout_set() -> List[dict]:
     # Hatalara bakıp planlayıcı promptunu değiştirirsen bu seti dev'e taşı ve yeni bir heldout yaz.
     # İçerik: çok istekli, bağımlı, koşullu, olumsuzlamalı, kapsam dışı, karışık ve sohbet.
     # check_leakage.py bu setin prompt ve araç örnekleriyle örtüşmediğini denetler.
+    # Tarihler çalıştırma gününe göredir (sabit tarih yok); içerik değişmedi.
+    shift_day = _span(10, 1)[0]             # pazartesi
+    remote_day = _span(19, 1)[0]            # pazartesi
+    vac_a, vac_b = _span(25, 5)             # pazartesi-cuma
     return [
         # çok istekli, bağımsız
-        {"q": "Mart ayı vardiya çizelgemi getir ve 2027-03-08 için 3 saat fazla mesai bildir.",
+        {"q": f"{_tr_month(shift_day)} ayı vardiya çizelgemi getir ve {shift_day} için 3 saat fazla mesai bildir.",
          "actions": [{"tool": "get_shift_schedule"},
-                     {"tool": "request_overtime", "contains": ["2027-03-08"]}]},
+                     {"tool": "request_overtime", "contains": [shift_day]}]},
         # veri bağımlılığı
         {"q": "Kurumsal kartın şubat ekstresini çıkar ve toplam tutarı finans.ekip@kurum.com.tr adresine gönder.",
          "actions": [{"tool": "get_corporate_card_statement"},
@@ -216,10 +247,10 @@ def _heldout_set() -> List[dict]:
          "actions": [{"tool": "manage_distribution_list", "contains": ["deniz.acar@kurum.com.tr"]},
                      {"tool": "search_emails", "contains": ["Q2 hedefleri"]}]},
         # bağımlı + bağımsız
-        {"q": "Geçen yılın prim dökümünü çıkar, sonucu yöneticim tolga.er@kurum.com.tr'ye ilet; ayrıca 2027-05-03'te evden çalışacağım.",
+        {"q": f"Geçen yılın prim dökümünü çıkar, sonucu yöneticim tolga.er@kurum.com.tr'ye ilet; ayrıca {remote_day} tarihinde evden çalışacağım.",
          "actions": [{"tool": "get_bonus_history"},
                      {"tool": "send_email", "after": ["get_bonus_history"], "contains": ["tolga.er@kurum.com.tr"]},
-                     {"tool": "request_remote_work", "contains": ["2027-05-03"]}]},
+                     {"tool": "request_remote_work", "contains": [remote_day]}]},
         # koşullu, farklı alanlar
         {"q": "PO-5120 siparişi onaylandıysa INV-3390 numaralı faturayı ödemeye al.",
          "actions": [{"tool": "get_purchase_order_status", "contains": ["PO-5120"]},
@@ -241,10 +272,10 @@ def _heldout_set() -> List[dict]:
         {"q": "IBAN'ımı TR12 0001 0000 0000 0000 0000 01 olarak güncelle; avans talebimi iptal etmene gerek yok.",
          "actions": [{"tool": "update_bank_iban", "contains": ["TR12 0001 0000 0000 0000 0000 01"]}]},
         # karışık: koşullu + kapsam dışı
-        {"q": "İzin bakiyem en az 5 iş günü ise 2027-06-14 – 2027-06-18 arasında izinli olayım; ayrıca tatil için bana otel öner.",
+        {"q": f"İzin bakiyem en az 5 iş günü ise {vac_a} – {vac_b} arasında izinli olayım; ayrıca tatil için bana otel öner.",
          "actions": [{"tool": "get_leave_balance"},
                      {"tool": "create_leave_request", "after": ["get_leave_balance"], "cond": True,
-                      "contains": ["2027-06-14", "2027-06-18"]}]},
+                      "contains": [vac_a, vac_b]}]},
         # iki veriye bağlı tek mail
         {"q": "Yemek kartımda kalan tutarı ve BES kesintilerimi getir, ikisini birlikte ik.destek@kurum.com.tr'ye mail at.",
          "actions": [{"tool": "get_meal_card_balance"}, {"tool": "get_pension_contributions"},

@@ -106,7 +106,7 @@ class QueryResolution:
     query: str
     hits: List[ToolSearchHit] = field(default_factory=list)
     selected_tool: Optional[str] = None
-    mode: str = "none"           # agent_candidates | auto_lock | reranker | reranker_fallback | reranker_timeout | no_reranker | none
+    mode: str = "none"           # agent_candidates | auto_lock | reranker | reranker_fallback | reranker_timeout | reranker_error | no_reranker | none
     searched_scope: str = "global"   # domain adı veya "global"
     used_global_fallback: bool = False
     candidates: List[str] = field(default_factory=list)   # agent modunda ajana verilen adaylar
@@ -719,7 +719,9 @@ ALT SORGULAR VE ADAYLAR:
                 logger.warning(f" [Tool RAG | LLM Seçici Hatası] {type(exc).__name__}: {exc}")
             for _, res in ambiguous:
                 res.selected_tool = res.hits[0].tool_name
-                res.mode = "reranker_timeout" if timed_out else "reranker_fallback"
+                # reranker_timeout / reranker_error: LLM yanıt vermedi; seçim vektör adayından.
+                # (reranker_fallback ise LLM yanıt verdi ama geçerli bir seçim yapmadı.)
+                res.mode = "reranker_timeout" if timed_out else "reranker_error"
             return False
 
         by_index: Dict[int, ToolSelection] = {}

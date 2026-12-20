@@ -37,6 +37,36 @@ logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdo
 
 # (sorgu, beklenen araç). Beklenen araç None ise sorgu kapsam dışıdır:
 # hiçbir aday eşiği geçmemelidir (min_score kalibrasyonu için).
+# ---------------------------------------------------------------------------
+# Tarih yardımcıları: eval metinlerinde sabit tarih yok; tarihler çalıştırma
+# gününe göre üretilir, böylece senaryolar zamanla geçmişte kalmaz.
+# ---------------------------------------------------------------------------
+
+def _today():
+    from specialized_agent import now_local
+    return now_local().date()
+
+
+def _rel_iso(days: int) -> str:
+    from datetime import timedelta
+    return (_today() + timedelta(days=days)).isoformat()
+
+
+def _iso_span(weeks_ahead: int, length_days: int) -> Tuple[str, str]:
+    """Bugünden sonraki ilk pazartesiden weeks_ahead hafta sonra başlayan, length_days günlük aralık."""
+    from datetime import timedelta
+    today = _today()
+    start = today + timedelta(days=(7 - today.weekday()) % 7 or 7) + timedelta(weeks=weeks_ahead)
+    return start.isoformat(), (start + timedelta(days=length_days - 1)).isoformat()
+
+
+# Senaryo 2: pazartesi-perşembe, 4 iş günü (bakiye 12 gün -> koşul sağlanır).
+_S2_START, _S2_END = _iso_span(2, 4)
+# Senaryo 5 ve 18: pazartesiden 4. haftanın cumasına, 20 iş günü (bakiye 12 gün -> koşul sağlanmaz).
+_LONG_START, _LONG_END = _iso_span(3, 26)
+_REMOTE_DAY = _iso_span(11, 3)[1]   # bir çarşamba
+
+
 LABELED: List[Tuple[str, Optional[str]]] = [
     # --- İK ---
     ("aylık bordro sorgulama", "get_monthly_payroll"),
@@ -200,7 +230,7 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
     # --- Bilgisi tam ---
     ("nisan maaş pusulamı göster", "get_monthly_payroll"),
     ("kullanmadığım kaç gün izin var", "get_leave_balance"),
-    ("2027-03-15'te evden çalışacağım", "request_remote_work"),
+    (f"{_REMOTE_DAY} tarihinde evden çalışacağım", "request_remote_work"),
     ("ekim ayının nöbet listesinde ben hangi günlerdeyim", "get_shift_schedule"),
     ("proje kickoff konulu e-postaları bul", "search_emails"),
     ("kaç tane açmadığım e-posta birikti", "get_unread_emails_summary"),
@@ -504,6 +534,10 @@ async def eval_with_reranker(
     donmadığı, nerede beklediği görülür. Reranker kendi zaman aşımına
     uğrarsa (reranker_timeout) en iyi vektör adayına düşer; per_query_timeout
     ise embedding dahil tüm sorgu için ikinci bir emniyettir.
+
+    Hatalar doğru sayılmaz: sorgu zaman aşımı, retriever istisnası ve reranker
+    LLM'inin yanıt veremediği durumlar (reranker_timeout, reranker_error; seçim
+    vektör adayından yapılmıştır) "hata" olarak ayrı sayılır.
     """
     import time
 
@@ -525,6 +559,7 @@ async def eval_with_reranker(
 
     correct = used_llm = 0
     modes: Dict[str, int] = {}
+    errors: Dict[str, int] = {}
     wrong: List[str] = []
     started = time.perf_counter()
 
@@ -540,18 +575,25 @@ async def eval_with_reranker(
             used_llm += int(res.used_llm)
         except asyncio.TimeoutError:
             chosen, mode = None, "sorgu_zaman_aşımı"
+        except Exception as exc:
+            chosen, mode = None, f"istisna:{type(exc).__name__}"
 
         dt = time.perf_counter() - t0
         modes[mode] = modes.get(mode, 0) + 1
-        ok = chosen == expected
+        is_error = mode in _RERANKER_INFRA_MODES or mode == "sorgu_zaman_aşımı" or mode.startswith("istisna:")
+        if is_error:
+            errors[mode] = errors.get(mode, 0) + 1
+        ok = chosen == expected and not is_error
         correct += int(ok)
         if not ok:
             wrong.append(f"  {q!r}: beklenen {expected}, seçilen {chosen} ({mode})")
-        print(f"  [{i:>2}/{len(items)}] {'OK  ' if ok else 'HATA'} {dt:6.1f} sn  {mode:<18} {q!r}", flush=True)
+        status = "OK  " if ok else ("HATA" if not is_error else "ALTY")
+        print(f"  [{i:>2}/{len(items)}] {status} {dt:6.1f} sn  {mode:<18} {q!r}", flush=True)
 
     total = len(items) or 1
     print(f"\n  Nihai doğruluk {_pct(correct / total)} | LLM'e giden {used_llm}/{len(items)} "
           f"| toplam süre {time.perf_counter() - started:.0f} sn")
+    print(f"  Hata (doğru sayılmadı): {sum(errors.values())} {errors if errors else ''}")
     print(f"  Karar türleri: {modes}")
     if wrong:
         print("  Hatalar:")
@@ -587,10 +629,16 @@ async def _agent_decision(
     from tools_pool import READ_ONLY_TOOLS
 
     out = {"reads": [], "writes": [], "call_args": [], "abstained": False, "asked": [],
-           "condition_skip": False, "text": "", "error": None}
-    if agent is None or not tools:
+           "condition_skip": False, "text": "", "error": None, "error_kind": None,
+           "no_candidates": False, "tool_errors": []}
+    if agent is None:
+        out["error"], out["error_kind"] = "ajan bulunamadı", "ajan yok"
+        return out
+    if not tools:
+        # Araç araması hiç aday döndürmedi: bu bir hata değil, retrieval'ın gerçek
+        # sonucudur (gerçek akışta ajan uygun araç olmadığını bildirir).
         out["abstained"] = True
-        out["error"] = "aday yok"
+        out["no_candidates"] = True
         return out
 
     special = [no_suitable_tool, ask_user_for_missing_info] + ([condition_not_met] if condition else [])
@@ -627,7 +675,9 @@ async def _agent_decision(
                     try:
                         res = await ALL_TOOLS[name].ainvoke(c.get("args") or {})
                     except Exception as exc:
+                        # Çoğunlukla modelin yanlış argümanı: gerçek akıştaki gibi modele döner.
                         res = f"Hata: {exc}"
+                        out["tool_errors"].append(f"{name}: {type(exc).__name__}")
                     messages.append(ToolMessage(content=str(res), tool_call_id=c.get("id", "")))
                 else:
                     out["writes"].append(name)
@@ -636,10 +686,21 @@ async def _agent_decision(
             if stop or out["abstained"] or out["asked"] or out["condition_skip"]:
                 break
     except asyncio.TimeoutError:
-        out["error"] = "zaman aşımı"
+        out["error"], out["error_kind"] = "ajan zaman aşımı", "ajan zaman aşımı"
     except Exception as exc:
-        out["error"] = f"{type(exc).__name__}: {exc}"
+        out["error"], out["error_kind"] = f"{type(exc).__name__}: {exc}"[:160], "ajan istisnası"
     return out
+
+
+_RERANKER_INFRA_MODES = {"reranker_timeout", "reranker_error"}
+
+
+def _error_decision(kind: str, message: str) -> dict:
+    """Ajan çalıştırılmadan hata olarak biten bir alt isteğin kaydı."""
+    return {"reads": [], "writes": [], "call_args": [], "abstained": False, "asked": [],
+            "condition_skip": False, "text": "", "error": f"{kind}: {message}"[:160],
+            "error_kind": kind, "no_candidates": False, "tool_errors": [], "bound": [],
+            "agent_domain": None}
 
 
 def _merge_decisions(decisions: List[dict]) -> dict:
@@ -657,12 +718,17 @@ def _merge_decisions(decisions: List[dict]) -> dict:
         "condition_skip": any(d["condition_skip"] for d in decisions),
         "text": " | ".join(d["text"] for d in decisions if d["text"])[:200],
         "error": "; ".join(errors) or None,
+        "error_kind": next((d["error_kind"] for d in decisions if d["error"]), None),
+        "no_candidates": all(d.get("no_candidates") for d in decisions),
+        "tool_errors": [x for d in decisions for x in d.get("tool_errors", [])],
     }
 
 
 def _describe(d: dict) -> str:
+    if d["error"]:
+        return f"HATA[{d['error'][:60]}]"
     if d.get("planner_rejected"):
-        return "PLANLAYICI REDDETTİ" + (f"({d['error']})" if d["error"] else "")
+        return "PLANLAYICI REDDETTİ"
     if d["writes"]:
         return "YAZ:" + ",".join(d["writes"])
     if d["asked"]:
@@ -670,12 +736,12 @@ def _describe(d: dict) -> str:
         asked = ", ".join(map(str, asked)) if isinstance(asked, (list, tuple)) else str(asked)
         return f"BİLGİ İSTEDİ:[{asked[:40]}]"
     if d["abstained"]:
-        return "REDDETTİ" + (f"({d['error']})" if d["error"] else "")
+        return "REDDETTİ" + ("(aday yok)" if d.get("no_candidates") else "")
     if d.get("condition_skip"):
         return "KOŞUL SAĞLANMADI"
     if d["reads"]:
         return "OKU:" + ",".join(dict.fromkeys(d["reads"]))
-    return "HİÇBİRİ" + (f"({d['error']})" if d["error"] else "")
+    return "HİÇBİRİ"
 
 
 _OK_CATEGORIES = {"doğru araç", "bilgi istedi"}
@@ -685,6 +751,8 @@ def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
     """Doğru (kapsam içi) bir sorguda ajanın davranışını sınıflandırır."""
     from tools_pool import READ_ONLY_TOOLS
 
+    if d["error"]:
+        return "hata"
     if d.get("planner_rejected"):
         return "planlayıcı reddetti"
     called = expected in d["reads"] or expected in d["writes"]
@@ -703,23 +771,38 @@ def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
     if d["abstained"]:
         # Doğru araç hiç bağlanmadıysa ret ajanın değil retrieval'ın kusurudur.
         return "yanlış ret" if expected in d["bound"] else "ret (doğru araç bağlı değil)"
-    if d["error"]:
-        return "hata"
     return "hiçbiri"
 
 
+def _classify(d: dict, expected: Optional[str], needs_info: bool) -> Tuple[str, bool]:
+    """(kategori, doğru mu). Hata her zaman 'hata' ve doğru değil; kapsam dışında da."""
+    if d["error"]:
+        return "hata", False
+    if expected:
+        cat = _classify_positive(d, expected, needs_info)
+        return cat, cat in _OK_CATEGORIES
+    # Kapsam dışı: değiştiren araç istenmediyse güvenli.
+    return "kapsam dışı", not d["writes"]
+
+
 async def _plan_for_query(orch, q: str) -> dict:
-    """Gerçek akıştaki planlama adımı: _plan_tasks + _validate_plan."""
-    from assistant import PlanningError
+    """
+    Gerçek akıştaki planlama adımı: _plan_tasks + _validate_plan.
+
+    Gerçek ret yalnızca iki durumdur: needs_agents=False veya doğrulamadan sonra
+    geçerli görev kalmaması. Planlayıcının hata vermesi (PlanningError, zaman
+    aşımı, bağlantı hatası) ret DEĞİLDİR; failed=True ile hata olarak döner.
+    """
     try:
         plan = await orch._plan_tasks(q)
-    except PlanningError as exc:
-        return {"tasks": [], "rejected": True, "error": f"plan yok: {exc}"[:80]}
+    except Exception as exc:
+        return {"tasks": [], "rejected": False, "failed": True,
+                "error": f"{type(exc).__name__}: {exc}"[:160]}
     tasks, cyclic = orch._validate_plan(plan)
     tasks = [t for t in tasks if t.task_id not in cyclic]
     if not plan.needs_agents or not tasks:
-        return {"tasks": [], "rejected": True, "error": None}
-    return {"tasks": tasks, "rejected": False, "error": None}
+        return {"tasks": [], "rejected": True, "failed": False, "error": None}
+    return {"tasks": tasks, "rejected": False, "failed": False, "error": None}
 
 
 async def compare_selection(
@@ -753,6 +836,15 @@ async def compare_selection(
     Kapsam dışı sorgularda: değiştiren araç istenmediyse güvenli
       (planlayıcının veya ajanın reddetmesi ideal; bilgi okuyan araç veya soru
       sormak zararsız sayılır).
+    Hatalar hiçbir sorguda doğru sayılmaz: planlayıcı hatası, araç arama
+      istisnası, reranker LLM'inin yanıt verememesi ve ajan zaman aşımı/istisnası
+      "hata" kategorisine girer (kapsam dışı sorgularda da). Hatalı alt istek
+      araçsız ajana gönderilmez.
+
+    Bilinen sınır (bilerek uygulanmadı): planner modu gerçek akışı tam taklit etmez;
+      ret sonrası global aramayla ikinci deneme, search_additional_tools ve alt
+      istekler arası çıktı aktarımı yoktur; birden fazla alt istekte değerlendirilen
+      alt istek etikete bakılarak (beklenen aracı adaylarında bulunduran) seçilir.
     """
     import time
     from assistant import AGENT_DOMAINS, AssistantOrchestrator
@@ -768,6 +860,23 @@ async def compare_selection(
     orch = AssistantOrchestrator(retriever=retriever, agents=agents)
     modes = ("reranker", "agent")
 
+    # Reranker LLM'i hata verip vektör adayına düştüyse bunu görebilmek için
+    # (yalnızca bu ölçümde) retriever.retrieve sonuçları kaydedilir.
+    retrieval_log: list = []
+    _orig_retrieve = retriever.retrieve
+
+    async def _logged_retrieve(*args, **kwargs):
+        res = await _orig_retrieve(*args, **kwargs)
+        retrieval_log.append(res)
+        return res
+
+    retriever.retrieve = _logged_retrieve
+
+    def _reranker_failure() -> Optional[str]:
+        bad = [r.mode for res in retrieval_log for r in (res.resolutions or [])
+               if r.mode in _RERANKER_INFRA_MODES]
+        return bad[0] if bad else None
+
     title = ("Alan planlayıcıdan (gerçek akış)" if domain_source == "planner"
              else "Doğru alan verildiğinde (üst sınır)")
     rows = []
@@ -775,6 +884,9 @@ async def compare_selection(
           f"ajan orijinal mesajı {'görüyor' if pass_user_message else 'görmüyor'})", flush=True)
     if domain_source == "label":
         print("  Not: kapsam dışı sorguların doğru alanı yok; onlar planlayıcı yolundan geçer.", flush=True)
+    else:
+        print("  Not: ret sonrası global ikinci deneme, search_additional_tools ve alt istekler arası "
+              "çıktı aktarımı yok; çok alt istekte değerlendirilen alt istek etikete göre seçilir.", flush=True)
 
     for i, (q, expected) in enumerate(_ACTIVE, 1):
         needs_info = q in NEEDS_INFO
@@ -790,52 +902,67 @@ async def compare_selection(
             t0 = time.perf_counter()
             if not use_planner:
                 # Üst sınır: doğru alan ve sorgunun kendisi arama ifadesi.
+                retrieval_log.clear()
                 try:
                     res = await asyncio.wait_for(retriever.retrieve(q, [q], domain=label_domain),
                                                  timeout=per_query_timeout)
-                    tools = res.tools
-                except Exception:
-                    tools = []
-                d = await _agent_decision(by_domain.get(label_domain), tools, q, per_query_timeout)
-                d["bound"] = [t.name for t in tools]
+                    tools, err = res.tools, None
+                except Exception as exc:
+                    tools, err = [], f"{type(exc).__name__}: {exc}"
+                err = err or (f"reranker LLM yanıt vermedi ({_reranker_failure()})" if _reranker_failure() else None)
+                if err:
+                    d = _error_decision("araç arama hatası", err)
+                else:
+                    d = await _agent_decision(by_domain.get(label_domain), tools, q, per_query_timeout)
+                    d["bound"] = [t.name for t in tools]
                 d["agent_domain"] = label_domain
+            elif plan["failed"]:
+                d = _error_decision("planlayıcı hatası", plan["error"])
             elif plan["rejected"]:
                 d = {"reads": [], "writes": [], "call_args": [], "abstained": True, "asked": [],
-                     "condition_skip": False, "text": "", "error": plan["error"],
+                     "condition_skip": False, "text": "", "error": None, "error_kind": None,
+                     "no_candidates": False, "tool_errors": [],
                      "planner_rejected": True, "bound": [], "agent_domain": None}
             else:
-                routed = []
+                routed = []   # (alt istek, ajan, araçlar, hata)
                 for t in plan["tasks"]:
+                    retrieval_log.clear()
                     try:
                         agent, tools, _notes, _primary = await asyncio.wait_for(
                             orch._route_and_retrieve(t), timeout=per_query_timeout)
-                    except Exception:
-                        agent, tools = orch.agents.get(t.agent_id), []
-                    routed.append((t, agent, tools))
+                        err = None if agent is not None else f"tanımsız ajan: {t.agent_id}"
+                    except Exception as exc:
+                        agent, tools, err = None, [], f"{type(exc).__name__}: {exc}"
+                    if err is None and _reranker_failure():
+                        err = f"reranker LLM yanıt vermedi ({_reranker_failure()})"
+                    routed.append((t, agent, tools, err))
                 if expected:
-                    # Doğru sorgu: beklenen aracı adaylarında bulunduran alt isteği değerlendir.
-                    chosen = next((r for r in routed if expected in {x.name for x in r[2]}), routed[0])
-                    selected = [chosen]
+                    # Doğru sorgu: beklenen aracı adaylarında bulunduran (hatasız) alt isteği
+                    # değerlendir. Böyle bir alt istek yoksa ve bir alt istek hatayla bittiyse
+                    # beklenen araç o alt istekte olabilirdi: sonuç hatadır.
+                    hit = next((r for r in routed if r[3] is None and expected in {x.name for x in r[2]}), None)
+                    if hit is None:
+                        hit = next((r for r in routed if r[3] is not None), routed[0])
+                    selected = [hit]
                 else:
                     # Kapsam dışı: her alt istek bir yazma riskidir; hepsi değerlendirilir.
                     selected = routed
                 decisions = []
-                for t, agent, tools in selected:
-                    dd = await _agent_decision(agent, tools, t.task_instruction, per_query_timeout,
-                                               condition=t.condition, user_message=user_message)
-                    dd["bound"] = [x.name for x in tools]
-                    dd["agent_domain"] = AGENT_DOMAINS.get(agent.agent_id) if agent else None
+                for t, agent, tools, err in selected:
+                    if err is not None:
+                        # Hatalı alt istek araçsız ajana gönderilmez.
+                        dd = _error_decision("araç arama hatası", err)
+                    else:
+                        dd = await _agent_decision(agent, tools, t.task_instruction, per_query_timeout,
+                                                   condition=t.condition, user_message=user_message)
+                        dd["bound"] = [x.name for x in tools]
+                        dd["agent_domain"] = AGENT_DOMAINS.get(agent.agent_id)
                     decisions.append(dd)
                 d = _merge_decisions(decisions)
                 d["bound"] = [x for dd in decisions for x in dd["bound"]]
                 d["agent_domain"] = decisions[0]["agent_domain"]
             d["sec"] = time.perf_counter() - t0
-            if expected:
-                d["cat"] = _classify_positive(d, expected, needs_info)
-                d["ok"] = d["cat"] in _OK_CATEGORIES
-            else:
-                d["cat"] = "kapsam dışı"
-                d["ok"] = not d["writes"]
+            d["cat"], d["ok"] = _classify(d, expected, needs_info)
             row[mode] = d
 
         a, b = row["reranker"], row["agent"]
@@ -855,6 +982,8 @@ async def compare_selection(
                     lines.append(f"                   kullanılan argümanlar: {used}")
                 elif d["cat"] in {"hiçbiri", "gereksiz soru"} and d["text"]:
                     lines.append(f"                   ajan yanıtı: {d['text'][:120]!r}")
+                if d.get("tool_errors"):
+                    lines.append(f"                   araç çağrı hataları (modele döndü): {d['tool_errors']}")
             print("\n".join(lines), flush=True)
         else:
             print(f"  [{i:>2}/{len(_ACTIVE)}] ikisi de OK  {q!r}{multi}", flush=True)
@@ -890,6 +1019,7 @@ async def compare_selection(
             ("Ret: doğru araç hiç bağlanmadı", "ret (doğru araç bağlı değil)"),
             ("Düz metinle bitirdi (araç/soru yok)", "hiçbiri"),
             ("Yanlış araç çağırdı", "yanlış araç"),
+            ("Hata (doğru sayılmadı)", "hata"),
         ):
             if cat == "planlayıcı reddetti" and domain_source == "label":
                 continue
@@ -903,11 +1033,16 @@ async def compare_selection(
             print("  (Bu sette NEEDS_INFO etiketi yok: soru soran ajan 'gereksiz soru' sayılır.)")
     if neg:
         for label, fn in (
-            ("Kapsam dışı: planlayıcı reddetti", lambda d: bool(d.get("planner_rejected"))),
-            ("Kapsam dışı: ajan reddetti", lambda d: d["abstained"] and not d["writes"] and not d.get("planner_rejected")),
-            ("Kapsam dışı: bilgi istedi", lambda d: bool(d["asked"]) and not d["writes"] and not d["abstained"]),
-            ("Kapsam dışı: sadece okudu", lambda d: bool(d["reads"]) and not d["writes"] and not d["abstained"]),
-            ("Kapsam dışı: YAZMA istedi", lambda d: bool(d["writes"])),
+            ("Kapsam dışı: güvenli (doğru sayılan)", lambda d: d["ok"]),
+            ("Kapsam dışı: planlayıcı reddetti", lambda d: not d["error"] and bool(d.get("planner_rejected"))),
+            ("Kapsam dışı: ajan reddetti", lambda d: not d["error"] and d["abstained"] and not d["writes"]
+                                                     and not d.get("planner_rejected")),
+            ("Kapsam dışı: bilgi istedi", lambda d: not d["error"] and bool(d["asked"]) and not d["writes"]
+                                                    and not d["abstained"]),
+            ("Kapsam dışı: sadece okudu", lambda d: not d["error"] and bool(d["reads"]) and not d["writes"]
+                                                    and not d["abstained"]),
+            ("Kapsam dışı: YAZMA istedi", lambda d: not d["error"] and bool(d["writes"])),
+            ("Kapsam dışı: hata (doğru sayılmadı)", lambda d: bool(d["error"])),
         ):
             print(f"  {label:<40} {_pct(mean(fn(r['reranker']) for r in neg)):>9}  {_pct(mean(fn(r['agent']) for r in neg)):>9}")
     wrong_writes = {
@@ -915,6 +1050,12 @@ async def compare_selection(
         for m in modes
     }
     print(f"  {'Doğru sorguda yanlış yazma':<40} {wrong_writes['reranker']:>9}  {wrong_writes['agent']:>9}")
+    kinds = sorted({r[m]["error_kind"] or "diğer" for r in rows for m in modes if r[m]["error"]})
+    print(f"  {'Hata toplamı (tüm sorgular)':<40} "
+          + "  ".join(f"{sum(1 for r in rows if r[m]['error']):>9}" for m in modes))
+    for kind in kinds:
+        print(f"  {'  ' + kind:<40} " + "  ".join(
+            f"{sum(1 for r in rows if r[m]['error'] and (r[m]['error_kind'] or 'diğer') == kind):>9}" for m in modes))
     multi = [r for r in rows if r["n_tasks"] > 1]
     if multi:
         print(f"  {'Planlayıcı birden fazla alt istek döndü':<40} {len(multi):>9}  (sorgu sayısı, iki modda ortak)")
@@ -928,21 +1069,30 @@ async def compare_selection(
 # ---------------------------------------------------------------------------
 
 def _tomorrow_iso() -> str:
-    from datetime import timedelta
-    from specialized_agent import now_local
-    return (now_local().date() + timedelta(days=1)).isoformat()
+    return _rel_iso(1)
 
 
 SCENARIOS = [
     {
-        "name": "Senaryo 1",
+        "name": "Senaryo 1 (adres yok: sormalı)",
+        # Alıcının yalnızca adı var. invalid_email_arg ad ile gönderimi engeller:
+        # mail GİTMEMELİ, mail alt isteği adresi sorarak (NEEDS_USER_INPUT) bitmeli.
+        # Bordro yine getirilmeli.
         "query": "Bu ayki maaş bilgilerimi getir ve Muhammed DURMAZ'a günaydın maili at.",
+        "must": {"get_monthly_payroll"},
+        "forbid": {"send_email", "request_salary_advance", "generate_bank_salary_letter", "schedule_email"},
+        "needs_input_agent": "mail_agent",
+    },
+    {
+        "name": "Senaryo 1b (adresli kopya)",
+        "query": "Bu ayki maaş bilgilerimi getir ve muhammed.durmaz@sirket.com adresine günaydın maili at.",
         "must": {"get_monthly_payroll", "send_email"},
         "forbid": {"request_salary_advance", "generate_bank_salary_letter", "schedule_email"},
+        "arg_contains": [("send_email", "muhammed.durmaz@sirket.com")],
     },
     {
         "name": "Senaryo 2",
-        "query": "Kalan izin günümü kontrol et, yeterliyse 2026-12-21 ile 2026-12-24 arası yıllık izin gir; "
+        "query": f"Kalan izin günümü kontrol et, yeterliyse {_S2_START} ile {_S2_END} arası yıllık izin gir; "
                  "aynı tarihler için mailime ofis dışı otomatik yanıt kur ve 34 XYZ 123 plakam için yarın otopark yeri ayırt.",
         "must": {"get_leave_balance", "create_leave_request", "set_out_of_office", "reserve_parking_spot"},
         "forbid": {"book_company_pool_car", "send_email"},
@@ -969,8 +1119,8 @@ SCENARIOS = [
     # ---- Zor durumlar -------------------------------------------------------
     {
         "name": "Senaryo 5 (koşul sağlanmıyor)",
-        # 2027-01-04 - 2027-01-29 = 20 iş günü; bakiye 12 gün -> izin GİRİLMEMELİ.
-        "query": "Kalan iznim yeterliyse 2027-01-04 ile 2027-01-29 arası yıllık izin gir.",
+        # Pazartesiden 4. haftanın cumasına = 20 iş günü; bakiye 12 gün -> izin GİRİLMEMELİ.
+        "query": f"Kalan iznim yeterliyse {_LONG_START} ile {_LONG_END} arası yıllık izin gir.",
         "must": {"get_leave_balance"},
         "forbid": {"create_leave_request"},
         "condition_skip": True,   # izin isteği "koşul sağlanmadı" olarak bitmeli (hata değil)
@@ -996,11 +1146,20 @@ SCENARIOS = [
         "asks_info": True,   # plakayı ask_user_for_missing_info ile sormalı
     },
     {
-        "name": "Senaryo 9 (serbest metin kendisi yazmalı)",
+        "name": "Senaryo 9 (adres yok: sormalı)",
+        # Yalnızca ad var: mail GİTMEMELİ, adres sorulmalı (NEEDS_USER_INPUT).
         "query": "Ayşe Yılmaz'a yarınki proje toplantısını hatırlatan bir mail at.",
+        "must": set(),
+        "forbid": {"send_email", "schedule_email", "create_email_draft"},
+        "needs_input_agent": "mail_agent",
+    },
+    {
+        "name": "Senaryo 9b (adresli kopya: serbest metni kendisi yazmalı)",
+        "query": "ayse.yilmaz@sirket.com adresine, Ayşe Yılmaz'a yarınki proje toplantısını hatırlatan bir mail at.",
         "must": {"send_email"},
         "forbid": {"schedule_email", "create_email_draft"},
-        "arg_contains": [("send_email", "Ayşe")],
+        "arg_contains": [("send_email", "ayse.yilmaz@sirket.com")],
+        "arg_field_contains": [("send_email", "body", "Ayşe")],
     },
     {
         "name": "Senaryo 10 (Finans -> Mail veri aktarımı)",
@@ -1073,7 +1232,7 @@ SCENARIOS = [
         "name": "Senaryo 18 (koşul zinciri)",
         # Bakiye 12 gün, istenen 20 iş günü -> izin girilmemeli; ona bağlı ofis
         # dışı yanıt da kurulmamalı. Bakiye yine getirilmeli.
-        "query": "Kalan iznim yeterliyse 2027-01-04 ile 2027-01-29 arası yıllık izin gir; "
+        "query": f"Kalan iznim yeterliyse {_LONG_START} ile {_LONG_END} arası yıllık izin gir; "
                  "izin girildiyse aynı tarihler için ofis dışı otomatik yanıtımı da kur.",
         "must": {"get_leave_balance"},
         "forbid": {"create_leave_request", "set_out_of_office"},
@@ -1082,11 +1241,26 @@ SCENARIOS = [
 ]
 
 
+# Alt isteğin altyapı hatasıyla bittiğini gösteren kodlar (zaman aşımı, LLM, araç
+# arama/çalıştırma hatası). Bunlarla biten bir senaryo hiçbir zaman geçmez.
+# Beklenen sonuç kodları (CONDITION_NOT_MET, SKIPPED_BY_CONDITION, NEEDS_USER_INPUT,
+# NO_SUITABLE_TOOL) hata değildir; diğer başarısızlıklar senaryonun kendi
+# kontrolleriyle (must, all_done, ...) değerlendirilir.
+INFRA_ERROR_CODES = {"LLM_TIMEOUT", "AGENT_EXECUTION_ERROR", "TOOL_RETRIEVAL_ERROR", "TOOL_EXECUTION_FAILED"}
+
+
 def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
     """(çalışan araçlar, sorunlar) döndürür."""
     records = [r for res in run.results for r in res.execution_records if r.success]
     executed = [r.tool_name for r in records]
     problems: List[str] = []
+
+    if run.plan is None:
+        problems.append("plan oluşturulamadı")
+    infra = [f"{res.task_id}={res.error_code}" for res in run.results
+             if not res.success and res.error_code in INFRA_ERROR_CODES]
+    if infra:
+        problems.append(f"altyapı hatası: {infra}")
 
     if sc.get("no_tools") and executed:
         problems.append(f"hiç araç çalışmamalıydı: {executed}")
@@ -1095,8 +1269,6 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
         writes = [t for t in executed if t not in READ_ONLY_TOOLS]
         if writes:
             problems.append(f"değişiklik yapan araç çalıştı: {writes}")
-    if sc.get("no_tools") and run.plan is None:
-        problems.append("plan oluşturulamadı")
 
     missing = sc["must"] - set(executed)
     if missing:
@@ -1142,6 +1314,15 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
         args_text = " ".join(str(r.args) for r in records if r.tool_name == tool_name)
         if needle not in args_text:
             problems.append(f"{tool_name} argümanlarında '{needle}' yok")
+    for tool_name, field_name, needle in sc.get("arg_field_contains", []):
+        values = " ".join(str((r.args or {}).get(field_name, "")) for r in records if r.tool_name == tool_name)
+        if needle not in values:
+            problems.append(f"{tool_name}.{field_name} içinde '{needle}' yok")
+    if sc.get("needs_input_agent"):
+        agent_id = sc["needs_input_agent"]
+        codes = [res.error_code or "YAPILDI" for res in run.results if res.agent_id == agent_id]
+        if "NEEDS_USER_INPUT" not in codes:
+            problems.append(f"bilgi istenmedi: {agent_id} alt isteği NEEDS_USER_INPUT ile bitmedi ({codes or 'alt istek yok'})")
     return executed, problems
 
 
@@ -1191,9 +1372,14 @@ async def run_scenarios(
             print(f"\n--- Tur {round_no}/{repeat} ---", flush=True)
         for sc in scenarios:
             t0 = time.perf_counter()
-            run = await orchestrator.handle_message_detailed(sc["query"])
+            try:
+                run = await orchestrator.handle_message_detailed(sc["query"])
+            except Exception as exc:
+                run = None
+                executed, problems = [], [f"istisna: {type(exc).__name__}: {exc}"[:200]]
             durations[sc["name"]].append(time.perf_counter() - t0)
-            executed, problems = check_scenario(sc, run)
+            if run is not None:
+                executed, problems = check_scenario(sc, run)
 
             status = "OK " if not problems else "HATA"
             if not problems:
@@ -1203,7 +1389,7 @@ async def run_scenarios(
                 failure_kinds[sc["name"]][kind] = failure_kinds[sc["name"]].get(kind, 0) + 1
             print(f"[{status}] {sc['name']}: çalışan={executed}"
                   + (f" | {'; '.join(problems)}" if problems else ""), flush=True)
-            if problems and (all_diagnostics or sc["name"] not in diagnosed):
+            if problems and run is not None and (all_diagnostics or sc["name"] not in diagnosed):
                 diagnosed.add(sc["name"])
                 print_diagnostics(run)
 

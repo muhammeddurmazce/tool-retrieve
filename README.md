@@ -23,7 +23,7 @@
 | `conversation.py` | Sohbet durumu |
 | `app.py`, `ui.html` | Web arayüzü (ek kütüphane gerektirmez) |
 | `main.py` | Konsoldan 4 örnek senaryo |
-| `eval_retrieval.py` | Araç araması, seçim akışı karşılaştırması ve 18 uçtan uca senaryo |
+| `eval_retrieval.py` | Araç araması, seçim akışı karşılaştırması ve 20 uçtan uca senaryo |
 | `eval_planner.py` | Planlayıcı test seti |
 | `check_leakage.py` | Ölçüm sızıntısı kontrolü: prompt ve araç örnekleri eval metinleriyle örtüşüyor mu |
 

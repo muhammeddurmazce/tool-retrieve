@@ -481,11 +481,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     totals: Dict[str, int] = defaultdict(int)
     for m in matches:
         totals[m.check] += 1
+    # Sayım mesaj başınadır: f-string'li bir mesaj (ör. göreli tarihli) birden fazla
+    # sabit parçaya bölünerek taranır ama tek mesaj sayılır.
+    messages = {(e.set_name, e.line) for e in evals}
+    hit_messages = {(m.eval_text.set_name, m.eval_text.line) for m in matches}
     per_set_total: Dict[str, int] = defaultdict(int)
-    for e in evals:
-        per_set_total[e.set_name] += 1
+    for set_name, _ in messages:
+        per_set_total[set_name] += 1
     per_set_hit: Dict[str, int] = defaultdict(int)
-    for set_name, _ in by_eval:
+    for set_name, _ in hit_messages:
         per_set_hit[set_name] += 1
 
     kinds = defaultdict(int)
@@ -493,11 +497,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         kinds[s.kind] += 1
     print("### Sızıntı özeti")
     print(f"  Taranan LLM metni: {len(snippets)} parça ({', '.join(f'{k} {v}' for k, v in sorted(kinds.items()))})")
-    print(f"  Taranan eval metni: {len(evals)}")
+    print(f"  Taranan eval metni: {len(messages)} mesaj ({len(evals)} parça)")
     print(f"  Eşleşme toplamı: {len(matches)}")
     for k in sorted(totals):
         print(f"    {k:<18} {totals[k]}")
-    print(f"  Etkilenen eval metni: {len(by_eval)}")
+    print(f"  Etkilenen eval metni: {len(hit_messages)}")
     for k in sorted(per_set_total):
         print(f"    {k:<18} {per_set_hit.get(k, 0)}/{per_set_total[k]}")
     return 1 if matches else 0
