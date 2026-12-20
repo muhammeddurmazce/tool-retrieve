@@ -96,13 +96,13 @@ def ask_user_for_missing_info(missing: List[str], question: str) -> str:
 
 @tool
 def condition_not_met(reason: str) -> str:
-    """Görevdeki KOŞUL sağlanmıyorsa (ör. kalan izin istenen gün sayısından az) işlemi YAPMADAN bunu çağır. 'reason' koşulun neden sağlanmadığını verilerle kısaca anlatır (ör. "Kalan izin 12 gün, istenen 20 iş günü")."""
+    """Görevdeki KOŞUL sağlanmıyorsa (ör. kaydın açık kaldığı süre istenen eşikten kısa) işlemi YAPMADAN bunu çağır. 'reason' koşulun neden sağlanmadığını verilerle kısaca anlatır (ör. "Kayıt 2 iş günüdür açık, eşik 3 iş günü")."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
 @tool
 def search_additional_tools(need: str) -> str:
-    """Sana bağlanan araçlardan hiçbiri görevi karşılamıyorsa, işi kısa bir kurumsal ifadeyle tarif ederek (ör. 'otopark yeri rezervasyonu') kendi alanında uygun aracı arar ve bağlar. Bulunan araçları bir sonraki turda çağırabilirsin."""
+    """Sana bağlanan araçlardan hiçbiri görevi karşılamıyorsa, işi kısa bir kurumsal ifadeyle tarif ederek (ör. 'kayıp eşya bildirimi') kendi alanında uygun aracı arar ve bağlar. Bulunan araçları bir sonraki turda çağırabilirsin."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
@@ -477,8 +477,8 @@ ZORUNLU YÜRÜTME KURALLARI:
 2. Yalnızca sana bağlanan araçları çağır.
 3. Bağlanan araçlar bu GÖREV için bulunmuş ADAYLARDIR; hepsini kullanma. Açıklamalarını
    (özellikle "Not:" satırlarını) oku ve görevi gerçekten yapan aracı seç. Hiçbiri uymuyorsa
-   benzer görünen bir aracı ÇAĞIRMA; {ABSTAIN_TOOL_NAME}(reason) çağır. Ör. "restoran
-   rezervasyonu" için toplantı odası aracı, "zam talebi" için maaş avansı aracı uygun DEĞİLDİR.
+   benzer görünen bir aracı ÇAĞIRMA; {ABSTAIN_TOOL_NAME}(reason) çağır. Ör. "halı saha
+   kiralamak" için toplantı odası aracı, "araç muayenesi randevusu" için havuz aracı uygun DEĞİLDİR.
    İşi yapan araç bağlı ama bir parametresi eksikse bu {ABSTAIN_TOOL_NAME} durumu DEĞİLDİR;
    kural 8'i uygula.
 4. Bir araç başarı sonucu döndürmedikçe işlem yapılmış sayılmaz. "ERTELENDİ" veya
