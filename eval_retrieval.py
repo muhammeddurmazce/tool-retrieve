@@ -37,6 +37,36 @@ logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdo
 
 # (sorgu, beklenen araç). Beklenen araç None ise sorgu kapsam dışıdır:
 # hiçbir aday eşiği geçmemelidir (min_score kalibrasyonu için).
+# ---------------------------------------------------------------------------
+# Tarih yardımcıları: eval metinlerinde sabit tarih yok; tarihler çalıştırma
+# gününe göre üretilir, böylece senaryolar zamanla geçmişte kalmaz.
+# ---------------------------------------------------------------------------
+
+def _today():
+    from specialized_agent import now_local
+    return now_local().date()
+
+
+def _rel_iso(days: int) -> str:
+    from datetime import timedelta
+    return (_today() + timedelta(days=days)).isoformat()
+
+
+def _iso_span(weeks_ahead: int, length_days: int) -> Tuple[str, str]:
+    """Bugünden sonraki ilk pazartesiden weeks_ahead hafta sonra başlayan, length_days günlük aralık."""
+    from datetime import timedelta
+    today = _today()
+    start = today + timedelta(days=(7 - today.weekday()) % 7 or 7) + timedelta(weeks=weeks_ahead)
+    return start.isoformat(), (start + timedelta(days=length_days - 1)).isoformat()
+
+
+# Senaryo 2: pazartesi-perşembe, 4 iş günü (bakiye 12 gün -> koşul sağlanır).
+_S2_START, _S2_END = _iso_span(2, 4)
+# Senaryo 5 ve 18: pazartesiden 4. haftanın cumasına, 20 iş günü (bakiye 12 gün -> koşul sağlanmaz).
+_LONG_START, _LONG_END = _iso_span(3, 26)
+_REMOTE_DAY = _iso_span(11, 3)[1]   # bir çarşamba
+
+
 LABELED: List[Tuple[str, Optional[str]]] = [
     # --- İK ---
     ("aylık bordro sorgulama", "get_monthly_payroll"),
@@ -200,7 +230,7 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
     # --- Bilgisi tam ---
     ("nisan maaş pusulamı göster", "get_monthly_payroll"),
     ("kullanmadığım kaç gün izin var", "get_leave_balance"),
-    ("2027-03-15'te evden çalışacağım", "request_remote_work"),
+    (f"{_REMOTE_DAY} tarihinde evden çalışacağım", "request_remote_work"),
     ("ekim ayının nöbet listesinde ben hangi günlerdeyim", "get_shift_schedule"),
     ("proje kickoff konulu e-postaları bul", "search_emails"),
     ("kaç tane açmadığım e-posta birikti", "get_unread_emails_summary"),
@@ -1039,21 +1069,30 @@ async def compare_selection(
 # ---------------------------------------------------------------------------
 
 def _tomorrow_iso() -> str:
-    from datetime import timedelta
-    from specialized_agent import now_local
-    return (now_local().date() + timedelta(days=1)).isoformat()
+    return _rel_iso(1)
 
 
 SCENARIOS = [
     {
-        "name": "Senaryo 1",
+        "name": "Senaryo 1 (adres yok: sormalı)",
+        # Alıcının yalnızca adı var. invalid_email_arg ad ile gönderimi engeller:
+        # mail GİTMEMELİ, mail alt isteği adresi sorarak (NEEDS_USER_INPUT) bitmeli.
+        # Bordro yine getirilmeli.
         "query": "Bu ayki maaş bilgilerimi getir ve Muhammed DURMAZ'a günaydın maili at.",
+        "must": {"get_monthly_payroll"},
+        "forbid": {"send_email", "request_salary_advance", "generate_bank_salary_letter", "schedule_email"},
+        "needs_input_agent": "mail_agent",
+    },
+    {
+        "name": "Senaryo 1b (adresli kopya)",
+        "query": "Bu ayki maaş bilgilerimi getir ve muhammed.durmaz@sirket.com adresine günaydın maili at.",
         "must": {"get_monthly_payroll", "send_email"},
         "forbid": {"request_salary_advance", "generate_bank_salary_letter", "schedule_email"},
+        "arg_contains": [("send_email", "muhammed.durmaz@sirket.com")],
     },
     {
         "name": "Senaryo 2",
-        "query": "Kalan izin günümü kontrol et, yeterliyse 2026-12-21 ile 2026-12-24 arası yıllık izin gir; "
+        "query": f"Kalan izin günümü kontrol et, yeterliyse {_S2_START} ile {_S2_END} arası yıllık izin gir; "
                  "aynı tarihler için mailime ofis dışı otomatik yanıt kur ve 34 XYZ 123 plakam için yarın otopark yeri ayırt.",
         "must": {"get_leave_balance", "create_leave_request", "set_out_of_office", "reserve_parking_spot"},
         "forbid": {"book_company_pool_car", "send_email"},
@@ -1080,8 +1119,8 @@ SCENARIOS = [
     # ---- Zor durumlar -------------------------------------------------------
     {
         "name": "Senaryo 5 (koşul sağlanmıyor)",
-        # 2027-01-04 - 2027-01-29 = 20 iş günü; bakiye 12 gün -> izin GİRİLMEMELİ.
-        "query": "Kalan iznim yeterliyse 2027-01-04 ile 2027-01-29 arası yıllık izin gir.",
+        # Pazartesiden 4. haftanın cumasına = 20 iş günü; bakiye 12 gün -> izin GİRİLMEMELİ.
+        "query": f"Kalan iznim yeterliyse {_LONG_START} ile {_LONG_END} arası yıllık izin gir.",
         "must": {"get_leave_balance"},
         "forbid": {"create_leave_request"},
         "condition_skip": True,   # izin isteği "koşul sağlanmadı" olarak bitmeli (hata değil)
@@ -1107,11 +1146,20 @@ SCENARIOS = [
         "asks_info": True,   # plakayı ask_user_for_missing_info ile sormalı
     },
     {
-        "name": "Senaryo 9 (serbest metin kendisi yazmalı)",
+        "name": "Senaryo 9 (adres yok: sormalı)",
+        # Yalnızca ad var: mail GİTMEMELİ, adres sorulmalı (NEEDS_USER_INPUT).
         "query": "Ayşe Yılmaz'a yarınki proje toplantısını hatırlatan bir mail at.",
+        "must": set(),
+        "forbid": {"send_email", "schedule_email", "create_email_draft"},
+        "needs_input_agent": "mail_agent",
+    },
+    {
+        "name": "Senaryo 9b (adresli kopya: serbest metni kendisi yazmalı)",
+        "query": "ayse.yilmaz@sirket.com adresine, Ayşe Yılmaz'a yarınki proje toplantısını hatırlatan bir mail at.",
         "must": {"send_email"},
         "forbid": {"schedule_email", "create_email_draft"},
-        "arg_contains": [("send_email", "Ayşe")],
+        "arg_contains": [("send_email", "ayse.yilmaz@sirket.com")],
+        "arg_field_contains": [("send_email", "body", "Ayşe")],
     },
     {
         "name": "Senaryo 10 (Finans -> Mail veri aktarımı)",
@@ -1184,7 +1232,7 @@ SCENARIOS = [
         "name": "Senaryo 18 (koşul zinciri)",
         # Bakiye 12 gün, istenen 20 iş günü -> izin girilmemeli; ona bağlı ofis
         # dışı yanıt da kurulmamalı. Bakiye yine getirilmeli.
-        "query": "Kalan iznim yeterliyse 2027-01-04 ile 2027-01-29 arası yıllık izin gir; "
+        "query": f"Kalan iznim yeterliyse {_LONG_START} ile {_LONG_END} arası yıllık izin gir; "
                  "izin girildiyse aynı tarihler için ofis dışı otomatik yanıtımı da kur.",
         "must": {"get_leave_balance"},
         "forbid": {"create_leave_request", "set_out_of_office"},
@@ -1193,11 +1241,26 @@ SCENARIOS = [
 ]
 
 
+# Alt isteğin altyapı hatasıyla bittiğini gösteren kodlar (zaman aşımı, LLM, araç
+# arama/çalıştırma hatası). Bunlarla biten bir senaryo hiçbir zaman geçmez.
+# Beklenen sonuç kodları (CONDITION_NOT_MET, SKIPPED_BY_CONDITION, NEEDS_USER_INPUT,
+# NO_SUITABLE_TOOL) hata değildir; diğer başarısızlıklar senaryonun kendi
+# kontrolleriyle (must, all_done, ...) değerlendirilir.
+INFRA_ERROR_CODES = {"LLM_TIMEOUT", "AGENT_EXECUTION_ERROR", "TOOL_RETRIEVAL_ERROR", "TOOL_EXECUTION_FAILED"}
+
+
 def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
     """(çalışan araçlar, sorunlar) döndürür."""
     records = [r for res in run.results for r in res.execution_records if r.success]
     executed = [r.tool_name for r in records]
     problems: List[str] = []
+
+    if run.plan is None:
+        problems.append("plan oluşturulamadı")
+    infra = [f"{res.task_id}={res.error_code}" for res in run.results
+             if not res.success and res.error_code in INFRA_ERROR_CODES]
+    if infra:
+        problems.append(f"altyapı hatası: {infra}")
 
     if sc.get("no_tools") and executed:
         problems.append(f"hiç araç çalışmamalıydı: {executed}")
@@ -1206,8 +1269,6 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
         writes = [t for t in executed if t not in READ_ONLY_TOOLS]
         if writes:
             problems.append(f"değişiklik yapan araç çalıştı: {writes}")
-    if sc.get("no_tools") and run.plan is None:
-        problems.append("plan oluşturulamadı")
 
     missing = sc["must"] - set(executed)
     if missing:
@@ -1253,6 +1314,15 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
         args_text = " ".join(str(r.args) for r in records if r.tool_name == tool_name)
         if needle not in args_text:
             problems.append(f"{tool_name} argümanlarında '{needle}' yok")
+    for tool_name, field_name, needle in sc.get("arg_field_contains", []):
+        values = " ".join(str((r.args or {}).get(field_name, "")) for r in records if r.tool_name == tool_name)
+        if needle not in values:
+            problems.append(f"{tool_name}.{field_name} içinde '{needle}' yok")
+    if sc.get("needs_input_agent"):
+        agent_id = sc["needs_input_agent"]
+        codes = [res.error_code or "YAPILDI" for res in run.results if res.agent_id == agent_id]
+        if "NEEDS_USER_INPUT" not in codes:
+            problems.append(f"bilgi istenmedi: {agent_id} alt isteği NEEDS_USER_INPUT ile bitmedi ({codes or 'alt istek yok'})")
     return executed, problems
 
 
@@ -1302,9 +1372,14 @@ async def run_scenarios(
             print(f"\n--- Tur {round_no}/{repeat} ---", flush=True)
         for sc in scenarios:
             t0 = time.perf_counter()
-            run = await orchestrator.handle_message_detailed(sc["query"])
+            try:
+                run = await orchestrator.handle_message_detailed(sc["query"])
+            except Exception as exc:
+                run = None
+                executed, problems = [], [f"istisna: {type(exc).__name__}: {exc}"[:200]]
             durations[sc["name"]].append(time.perf_counter() - t0)
-            executed, problems = check_scenario(sc, run)
+            if run is not None:
+                executed, problems = check_scenario(sc, run)
 
             status = "OK " if not problems else "HATA"
             if not problems:
@@ -1314,7 +1389,7 @@ async def run_scenarios(
                 failure_kinds[sc["name"]][kind] = failure_kinds[sc["name"]].get(kind, 0) + 1
             print(f"[{status}] {sc['name']}: çalışan={executed}"
                   + (f" | {'; '.join(problems)}" if problems else ""), flush=True)
-            if problems and (all_diagnostics or sc["name"] not in diagnosed):
+            if problems and run is not None and (all_diagnostics or sc["name"] not in diagnosed):
                 diagnosed.add(sc["name"])
                 print_diagnostics(run)
 
