@@ -288,11 +288,22 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
 # Kurallar:
 #   - Göreli tarihler ("salı", "geçen ay", "yarın") eksik sayılmaz.
 #   - Serbest metinler (e-posta gövdesi, gerekçe, arıza açıklaması) eksik sayılmaz.
-#   - Okuma araçlarında dönem (ay/yıl/gün) verilmemişse içinde bulunulan dönem
-#     varsayılır, eksik sayılmaz ("aylık bordro sorgulama").
+#   - Dönem parametresi zorunlu olan okuma araçlarında (month, year, date_str, date)
+#     dönem hiç verilmemişse eksiktir; ajan sormalı, içinde bulunulan dönemi
+#     varsaymamalı ("aylık bordro sorgulama" -> month). "bu ay", "geçen yıl",
+#     "bugünkü" gibi göreli dönemler eksik sayılmaz. (Karar: 2026-12-20.)
 #   - E-posta alanları için kişi adı yetmez; adres yoksa eksiktir (kod da adı
 #     reddeder: specialized_agent.invalid_email_arg).
 NEEDS_INFO_DEV: Dict[str, str] = {
+    # --- Dönem verilmemiş okuma sorguları (dönem parametresi zorunlu) ---
+    "aylık bordro sorgulama": "month",
+    "maaş bordrosu görüntüleme": "month",
+    "ekipte kimin ne zaman izinli olduğunu görmek istiyorum": "month",
+    "vardiya çizelgesi sorgulama": "month",
+    "yıl sonu performans notum": "year",
+    "yıllık gelir vergisi belgesi": "year",
+    "kurumsal kart ekstresi": "month",
+    "muhasebe döviz kuru": "date_str",
     # İK
     "yıllık izin talebi oluşturma": "start_date, end_date",
     "aralık sonunda bir hafta izne çıkmak istiyorum": "start_date, end_date",
@@ -392,6 +403,64 @@ NEEDS_INFO: Dict[str, str] = {**NEEDS_INFO_DEV, **NEEDS_INFO_HELDOUT}
 DATASETS = {"dev": LABELED, "heldout": HELDOUT}
 
 
+# Dev'deki "arama ifadesi" biçimli doğru sorgular: kullanıcı cümlesi değil, işlemin veya
+# belgenin adı (çekimli fiil ve birinci tekil kişi eki yok: "masraf girişi yapma",
+# "kurumsal kart ekstresi"). Bu set araç araması için yazıldı; planlayıcıya verildiğinde
+# gerçekçi bir kullanıcı mesajı değildir. compare_selection bunları ayrıca raporlar.
+# Liste sonuçlara bakılarak değil, yukarıdaki biçim kuralıyla çıkarıldı (2026-12-20).
+SEARCH_PHRASE_DEV = {
+    'aylık bordro sorgulama',
+    'maaş bordrosu görüntüleme',
+    'kalan yıllık izin bakiyesi',
+    'yıllık izin talebi oluşturma',
+    'izin talebi iptali',
+    'hastalık raporu girişi',
+    'fazla mesai bildirimi',
+    'vize başvurusu için çalışma belgesi',
+    'babalık izni başvurusu',
+    'vardiya çizelgesi sorgulama',
+    'adres ve telefon bilgisi güncelleme',
+    'özel sağlık sigortası kapsamı',
+    'unvan değişiklik geçmişi',
+    'e-posta gönderme',
+    'gelen kutusunda mail arama',
+    'taslak e-posta hazırlama',
+    'gelen maile cevap yazma',
+    'ofis dışı otomatik yanıt kurulumu',
+    'mail imzası güncelleme',
+    'dağıtım listesine üye ekleme',
+    'masraf girişi yapma',
+    'maaş avansı talebi',
+    'maaş hesabı IBAN değişikliği',
+    'yıllık gelir vergisi belgesi',
+    'şirket kartı limit artırımı',
+    'müşteri ziyareti için kilometre ödemesi',
+    'almanya seyahati için harcırah',
+    'tedarikçi faturası onaylama',
+    'satın alma siparişi durumu',
+    'yemek kartı bakiye sorgulama',
+    'konut kredisi için bankaya maaş yazısı',
+    'kurumsal kart ekstresi',
+    'muhasebe döviz kuru',
+    'VPN şifre sıfırlama',
+    'figma lisansı talebi',
+    'MFA sıfırlama',
+    'şüpheli e-posta bildirimi',
+    'misafir için wifi şifresi',
+    'ek monitör talebi',
+    'git reposuna erişim izni',
+    'toplantı odası rezervasyonu',
+    'hot-desk masa rezervasyonu',
+    'otoparkta yer ayırtma',
+    'bugünkü yemek menüsü',
+    'servis saatleri',
+    'ziyaretçi giriş kartı',
+    "İzmir'e iş seyahati uçak ve otel",
+    'şirket aracı rezervasyonu',
+    'toplantıya 10 kişilik kahve ikramı',
+}
+
+
 def _check_needs_info_labels() -> List[str]:
     """NEEDS_INFO anahtarları ilgili setteki doğru sorgulardan biri olmalı."""
     problems: List[str] = []
@@ -400,6 +469,10 @@ def _check_needs_info_labels() -> List[str]:
         for q in labels:
             if q not in positives:
                 problems.append(f"{name}: '{q}' setin doğru sorguları arasında yok")
+    dev_positives = {q for q, t in LABELED if t}
+    for q in SEARCH_PHRASE_DEV:
+        if q not in dev_positives:
+            problems.append(f"SEARCH_PHRASE_DEV: '{q}' dev'in doğru sorguları arasında yok")
     return problems
 
 _ACTIVE: List[Tuple[str, Optional[str]]] = LABELED
@@ -1011,6 +1084,14 @@ async def compare_selection(
         if pos_missing:
             print(f"  {'  bilgisi eksik -> bilgi istedi':<40} "
                   + "  ".join(f"{frac(pos_missing, lambda d: d['ok'], m):>9}" for m in modes))
+        phrase = [r for r in pos if r["q"] in SEARCH_PHRASE_DEV]
+        if phrase:
+            sentence = [r for r in pos if r["q"] not in SEARCH_PHRASE_DEV]
+            print(f"  {'  kullanıcı cümlesi':<40} "
+                  + "  ".join(f"{frac(sentence, lambda d: d['ok'], m):>9}" for m in modes))
+            phrase_label = "  arama ifadesi biçimi"
+            print(f"  {phrase_label:<40} "
+                  + "  ".join(f"{frac(phrase, lambda d: d['ok'], m):>9}" for m in modes))
         for label, cat in (
             ("Planlayıcı reddetti (işlem planlamadı)", "planlayıcı reddetti"),
             ("Bilgi eksikken aracı çağırdı (uydurma)", "uydurma riski"),
