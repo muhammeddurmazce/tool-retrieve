@@ -296,7 +296,8 @@ def update_bank_iban(iban: str) -> str:
     """Maaşın yatacağı banka hesap numarasını (IBAN) günceller."""
     return f"Maaş IBAN bilginiz {iban} olarak güncellendi."
 
-@register_tool("finance", ["Bu yıl ne kadar gelir vergisi kesildi", "Yıllık vergi kesintisi dökümünü sorgula", "Kümülatif vergi matrahı belgesi"], read_only=True)
+@register_tool("finance", ["Bu yıl ne kadar gelir vergisi kesildi", "Yıllık vergi kesintisi dökümünü sorgula", "Kümülatif vergi matrahı belgesi"], read_only=True,
+               not_for="Bankaya verilecek gelir veya maaş yazısı için kullanılmaz (generate_bank_salary_letter).")
 def get_annual_tax_certificate(year: int) -> str:
     """Belirtilen yıla ait gelir vergisi matrahı ve kümülatif vergi belgesini getirir."""
     return f"{year} yılı kümülatif vergi matrahı belgesi hazırlandı."
