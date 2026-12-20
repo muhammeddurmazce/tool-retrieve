@@ -16,6 +16,8 @@ Kullanım:
   - fazla alt istek : beklenmeyen bir işlem planlanmış (kapsam dışı / olumsuzlanmış iş)
   - yanlış ajan     : alt istek yanlış ajana verilmiş (yönlendirmeyle düzeldiyse uyarı)
   - eksik bağımlılık: B, A'nın sonucunu kullanmalıyken depends_on'da A yok
+  - beklenmeyen bağımlılık (uyarı): beklenmeyen bir depends_on; "may_after" ile
+                      işaretli bağımlılıklar kabul edilir ama zorunlu değildir
   - koşul hatası    : şartlı işlemde condition boş / koşulsuz işlemde condition dolu
   - eksik değer     : kullanıcının verdiği e-posta, plaka, tarih, kayıt no alt isteğin
                       alıntılarında (user_quotes) yok. Göreli tarihlerde ("yarın") ISO değer
@@ -121,7 +123,9 @@ def _dev_set() -> List[dict]:
          "actions": [{"tool": "reset_vpn_password"}, {"tool": "reset_mfa_device"}]},
         {"q": f"{room_day} saat 14:00 için Boğaziçi odasını ayır ve odaya 8 kişilik kahve ikramı ayarla.",
          "actions": [{"tool": "book_meeting_room", "contains": ["Boğaziçi", room_day, "14:00"]},
-                     {"tool": "request_meeting_catering", "contains": ["8"]}]},
+                     # İkramın ayrılan odaya bağlanması makul (oda ayrılmazsa ikram boşa gider):
+                     # kabul edilir ama zorunlu değil.
+                     {"tool": "request_meeting_catering", "may_after": ["book_meeting_room"], "contains": ["8"]}]},
         {"q": "Maaşıma zam istiyorum ve kalan izin günümü söyle.",
          "actions": [{"tool": "get_leave_balance"}]},
         {"q": "Bordromu getir ama kimseye mail atma.",
@@ -512,8 +516,9 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
             problems.append(f"alıntıda eksik değer: {e['tool']} ({t.task_id}) {missing_vals}")
 
     # Beklenmeyen bağımlılıklar: hata değil (paralelliği azaltır), bilgi olarak.
+    # "after" zorunlu, "may_after" kabul edilen ama zorunlu olmayan bağımlılıktır.
     expected_edges = {(tool_task[p].task_id, tool_task[e["tool"]].task_id)
-                      for e in expected for p in e.get("after", [])
+                      for e in expected for p in e.get("after", []) + e.get("may_after", [])
                       if e["tool"] in tool_task and p in tool_task}
     for t in tasks:
         for d in t.depends_on:
