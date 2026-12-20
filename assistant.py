@@ -123,7 +123,7 @@ class PlanningError(RuntimeError):
     pass
 
 
-USER_CONTEXT_MODES = ("quote", "full", "none")
+USER_CONTEXT_MODES = ("mixed", "quote", "full", "none")
 
 
 def _fold_for_quote(text: str) -> str:
@@ -150,7 +150,8 @@ class UserContext:
     """Bir alt istek için ajana verilecek kullanıcı bağlamı."""
 
     quotes: List[str] = field(default_factory=list)   # doğrulanmış alıntılar
-    full_message: str = ""                             # alıntı kullanılamadıysa tüm mesaj
+    full_message: str = ""                             # tüm mesaj: alıntı yoksa ana kaynak, karma modda
+                                                       # alıntının altında yalnızca atıf çözmek için
     fallback_reason: str = ""                          # neden tüm mesaja düşüldü (boşsa düşülmedi)
 
 
@@ -196,7 +197,7 @@ class AssistantOrchestrator:
         planner_mode: str = "text",
         llm_timeout: float = 60.0,
         pass_user_message: bool = True,
-        user_context: str = "quote",
+        user_context: str = "mixed",
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -215,8 +216,13 @@ class AssistantOrchestrator:
         self.approval_callback = approval_callback
         self.planner_retries = planner_retries
         # Ajanın kullanıcının sözlerinden ne gördüğü:
+        #   "mixed": (varsayılan) alıntılar ana kaynak; tüm mesaj altta yalnızca alıntıdaki bir
+        #            atfı ("aynı günlere") veya mesajda bu işe ait söylenmiş ortak bir değeri
+        #            (cümlenin başında söylenen tarih gibi) çözmek için durur. Alıntı yoksa/bulunamazsa
+        #            tüm mesaja düşülür.
         #   "quote": planlayıcının alt istek için kelimesi kelimesine kopyaladığı alıntılar
-        #            (user_quotes). Alıntı mesajda bulunamazsa tüm mesaja düşülür.
+        #            (user_quotes), tüm mesaj olmadan (ölçüm için). Alıntı mesajda bulunamazsa
+        #            tüm mesaja düşülür.
         #   "full":  kullanıcının tüm mesajı (alıntı yönteminden önceki davranış).
         #   "none":  yalnızca planlayıcının talimatı (ölçüm için).
         # pass_user_message=False geriye uyumluluk içindir ve "none" demektir.
@@ -544,10 +550,11 @@ Planlama Kuralları:
 
     def user_context_for(self, task: AgentTaskPlan, user_query: str, context: str = "") -> UserContext:
         """
-        Ajanın göreceği kullanıcı sözleri. Alıntı yönteminde planlayıcının alıntıları mesajda
-        (veya konuşma bağlamında) birebir geçiyorsa yalnızca onlar verilir; böylece planlayıcının
-        eklediği bir değer ajana ulaşmaz. Alıntı yoksa veya bulunamazsa hiçbir şey engellenmez,
-        ajan tüm mesajı görür (önceki davranış) ve neden kaydedilir.
+        Ajanın göreceği kullanıcı sözleri. Planlayıcının alıntıları mesajda (veya konuşma
+        bağlamında) birebir geçiyorsa onlar verilir; planlayıcının talimata eklediği bir değer
+        böylece ajana ulaşmaz. Karma modda tüm mesaj da, yalnızca atıf çözmek için, alıntının
+        altında verilir. Alıntı yoksa veya bulunamazsa hiçbir şey engellenmez, ajan tüm mesajı
+        görür ve neden kaydedilir.
         """
         if self.user_context == "none" or not user_query:
             return UserContext()
@@ -560,6 +567,8 @@ Planlama Kuralları:
         if missing:
             return UserContext(full_message=user_query,
                                fallback_reason=f"alıntı mesajda bulunamadı: {missing[0][:60]!r}")
+        if self.user_context == "mixed":
+            return UserContext(quotes=list(task.user_quotes), full_message=user_query)
         return UserContext(quotes=list(task.user_quotes))
 
     async def _run_single(

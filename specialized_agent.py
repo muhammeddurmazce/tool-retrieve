@@ -520,12 +520,24 @@ ZORUNLU YÜRÜTME KURALLARI:
                 f"{CONDITION_TOOL_NAME} çağır):\n{condition}"
             )
         if user_quotes:
+            has_full = bool(user_message and user_message.strip())
+            source = ("buradan (gerekirse aşağıdaki tüm mesajdan, yalnızca atıf için)"
+                      if has_full else "yalnızca buradan")
             user_payload += (
-                "\n\nKULLANICININ BU İŞLE İLGİLİ SÖZLERİ (mesajından birebir alıntı). Olgusal "
-                "değerleri (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, numara, ay/yıl) "
-                "yalnızca buradan ve önceki adımların verisinden al; GÖREV metninde olup burada "
-                "olmayan bir değeri kullanma:\n" + "\n".join(f"- \"{q}\"" for q in user_quotes)
+                "\n\nKULLANICININ BU İŞLE İLGİLİ SÖZLERİ (mesajından birebir alıntı; ana kaynak). "
+                "Olgusal değerleri (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, numara, "
+                f"ay/yıl) {source} ve önceki adımların verisinden al; GÖREV metninde olup "
+                "kullanıcının sözlerinde olmayan bir değeri kullanma:\n"
+                + "\n".join(f"- \"{q}\"" for q in user_quotes)
             )
+            if has_full:
+                user_payload += (
+                    "\n\nKULLANICININ TÜM MESAJI (yalnızca atıf çözmek için: alıntıda bir değer başka "
+                    "bir yere gönderme yapıyorsa -ör. \"aynı günlere\", \"o adrese\"- ya da mesajda "
+                    "açıkça bu işe ait söylenmiş ortak bir değer -ör. cümlenin başındaki tarih- alıntıda "
+                    "kalmamışsa, değeri buradan al. Mesajdaki diğer işler başka adımlara verildi, "
+                    "onları yapma; bu işe ait olmayan bir değeri bu işe taşıma):\n" + user_message.strip()
+                )
         elif user_message and user_message.strip() != task_instruction.strip():
             user_payload += (
                 "\n\nKULLANICININ ORİJİNAL MESAJI (yalnızca GÖREV'deki eksik ayrıntıları -tarih, "

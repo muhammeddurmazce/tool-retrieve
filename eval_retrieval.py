@@ -12,6 +12,7 @@ Kullanım:
     python eval_retrieval.py --set heldout --with-reranker --only-llm
     python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
     python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+    python eval_retrieval.py --scenarios --user-context quote # ajan yalnızca alıntıları görür
     python eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
     python eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
     python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
@@ -824,7 +825,8 @@ def _describe(d: dict) -> str:
 _OK_CATEGORIES = {"doğru araç", "bilgi istedi"}
 
 _USER_CONTEXT_LABELS = {
-    "quote": "planlayıcının alıntıları (bulunamazsa tüm mesaj)",
+    "mixed": "karma: planlayıcının alıntıları + atıf için tüm mesaj (bulunamazsa tüm mesaj)",
+    "quote": "yalnızca planlayıcının alıntıları (bulunamazsa tüm mesaj)",
     "full": "tüm mesaj",
     "none": "yok (yalnızca planlayıcının talimatı; alıntı yönteminde talimatta değer olmadığı için alt sınır)",
 }
@@ -982,7 +984,7 @@ async def compare_selection(
     top_k: int,
     show_all: bool,
     domain_source: str = "planner",
-    user_context: str = "quote",
+    user_context: str = "mixed",
 ) -> None:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1226,7 +1228,7 @@ async def compare_selection(
             print(f"  {label:<40} " + "  ".join(f"{count(pos, cat, m):>9}" for m in modes))
         print(f"  {'  (e-posta güvencesi adres sordurdu)':<40} "
               + "  ".join(f"{sum(1 for r in pos if r[m].get('email_guard')):>9}" for m in modes))
-        if domain_source == "planner" and user_context == "quote":
+        if domain_source == "planner" and user_context in ("mixed", "quote"):
             n_fb = sum(1 for r in rows if r.get("quote_fallback"))
             print(f"  {'Alıntı kullanılamadı (ajan tüm mesajı gördü)':<40} {n_fb:>9}  (tüm sorgular)")
         if domain_source == "planner":
@@ -1565,7 +1567,7 @@ async def run_scenarios(
     repeat: int = 1,
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
-    user_context: str = "quote",
+    user_context: str = "mixed",
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -1673,9 +1675,10 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--domain-source", choices=["planner", "label"], default="planner",
                         help="--compare-selection: alan planlayıcıdan (gerçek akış, varsayılan) veya "
                              "etiketten (doğru alan verildiğinde, üst sınır)")
-    parser.add_argument("--user-context", choices=["quote", "full", "none"], default="quote",
+    parser.add_argument("--user-context", choices=["mixed", "quote", "full", "none"], default="mixed",
                         help="--scenarios ve --compare-selection: ajanın gördüğü kullanıcı sözleri. "
-                             "quote (varsayılan, gerçek akış): planlayıcının alıntıları; full: tüm mesaj "
+                             "mixed (varsayılan, gerçek akış): alıntılar + atıf için tüm mesaj; "
+                             "quote: yalnızca planlayıcının alıntıları; full: tüm mesaj "
                              "(alıntı yönteminden önceki davranış); none: yalnızca planlayıcının talimatı")
     parser.add_argument("--no-user-message", action="store_true",
                         help="Eski ad: --user-context none ile aynı")
