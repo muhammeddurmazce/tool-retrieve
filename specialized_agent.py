@@ -490,8 +490,8 @@ ZORUNLU YÜRÜTME KURALLARI:
 8. İki tür parametreyi ayır:
    - OLGUSAL değerler (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, IBAN,
      kayıt/talep numarası, oda adı, konum, kullanıcı adı): asla tahmin etme ve uydurma.
-     Görevde, kullanıcının orijinal mesajında, önceki adımların verisinde veya senin çağırdığın
-     bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
+     Kullanıcının sözlerinde (veya orijinal mesajında), önceki adımların verisinde veya senin
+     çağırdığın bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
      question) çağır. "salı", "pazartesi" gibi gün adlarını en yakın gelecek gün olarak çöz;
      bunlar için soru sorma.
    - SERBEST METİNLER (e-posta gövdesi, ofis dışı yanıt mesajı, imza, açıklama/gerekçe):
@@ -510,6 +510,7 @@ ZORUNLU YÜRÜTME KURALLARI:
         condition: str = "",
         user_message: str = "",
         dependency_context: str = "",
+        user_quotes: Optional[List[str]] = None,
     ) -> str:
         """Ajana giden kullanıcı mesajı. Eval de aynı metni kullansın diye ayrı tutulur."""
         user_payload = f"GÖREV:\n{task_instruction}"
@@ -518,7 +519,14 @@ ZORUNLU YÜRÜTME KURALLARI:
                 f"\n\nKOŞUL (işlemi yalnızca bu sağlanıyorsa yap; sağlanmıyorsa "
                 f"{CONDITION_TOOL_NAME} çağır):\n{condition}"
             )
-        if user_message and user_message.strip() != task_instruction.strip():
+        if user_quotes:
+            user_payload += (
+                "\n\nKULLANICININ BU İŞLE İLGİLİ SÖZLERİ (mesajından birebir alıntı). Olgusal "
+                "değerleri (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, numara, ay/yıl) "
+                "yalnızca buradan ve önceki adımların verisinden al; GÖREV metninde olup burada "
+                "olmayan bir değeri kullanma:\n" + "\n".join(f"- \"{q}\"" for q in user_quotes)
+            )
+        elif user_message and user_message.strip() != task_instruction.strip():
             user_payload += (
                 "\n\nKULLANICININ ORİJİNAL MESAJI (yalnızca GÖREV'deki eksik ayrıntıları -tarih, "
                 "plaka, kat, isim, adres, konu- tamamlamak için kullan; mesajdaki diğer işler "
@@ -545,6 +553,7 @@ ZORUNLU YÜRÜTME KURALLARI:
         user_message: str = "",
         condition: str = "",
         primary_tools: Optional[Set[str]] = None,
+        user_quotes: Optional[List[str]] = None,
     ) -> AgentExecutionResult:
         """
         Tek bir alt isteği yürütür.
@@ -613,7 +622,9 @@ ZORUNLU YÜRÜTME KURALLARI:
         if foreign:
             logger.info(f" [{self.title}] Domain dışı araçlar bağlandı: {foreign}")
 
-        user_payload = self.build_user_payload(task_instruction, condition, user_message, dependency_context)
+        user_payload = self.build_user_payload(
+            task_instruction, condition, user_message, dependency_context, user_quotes
+        )
 
         messages = [
             SystemMessage(content=self._system_prompt(

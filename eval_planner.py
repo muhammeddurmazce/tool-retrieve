@@ -17,7 +17,13 @@ Kullanım:
   - yanlış ajan     : alt istek yanlış ajana verilmiş (yönlendirmeyle düzeldiyse uyarı)
   - eksik bağımlılık: B, A'nın sonucunu kullanmalıyken depends_on'da A yok
   - koşul hatası    : şartlı işlemde condition boş / koşulsuz işlemde condition dolu
-  - eksik değer     : kullanıcının verdiği e-posta, plaka, tarih, kayıt no talimatta yok
+  - eksik değer     : kullanıcının verdiği e-posta, plaka, tarih, kayıt no alt isteğin
+                      alıntılarında (user_quotes) yok. Göreli tarihlerde ("yarın") ISO değer
+                      mesajda geçmez; o zaman alıntıda mesajdaki göreli ifade aranır.
+  - alıntı bulunamadı: alıntı yok veya mesajda birebir geçmiyor (gerçek akışta ajan
+                      bu durumda tüm mesajı görür)
+  - eklenen değer   : talimatta, koşulda veya alıntıda mesajda olmayan bir e-posta adresi
+                      (planlayıcı adres uydurmuş)
 
 Eşleştirme: her alt isteğin araç aramasındaki adaylar (ilk 3) beklenen araçla
 karşılaştırılır. Beklenen araç hiçbir adayda yoksa ama aynı alanda eşleşmemiş
@@ -38,7 +44,18 @@ from datetime import timedelta
 from statistics import mean
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+import re
+
 from tools_pool import ALL_TOOLS, READ_ONLY_TOOLS, TOOL_DOMAINS
+
+# Mesajda göreli tarih bildiren kelimeler (alıntıda aranır).
+_RELATIVE_DATE_WORDS = ("bugün", "yarın", "öbür gün", "ertesi gün", "pazartesi", "salı", "çarşamba",
+                        "perşembe", "cuma", "cumartesi", "pazar", "hafta", "dün", "ay ", "ayın", "ayki")
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _fold(text: str) -> str:
+    return " ".join(text.replace("İ", "i").replace("I", "ı").casefold().split())
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
 
@@ -336,7 +353,8 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
     q, expected = item["q"], item["actions"]
     c = {k: 0 for k in ("expected", "matched", "missing", "duplicate", "duplicate_write", "extra",
                         "wrong_agent", "rerouted", "agent_only", "dep_missing", "dep_extra",
-                        "cond_missing", "cond_extra", "value_missing")}
+                        "cond_missing", "cond_extra", "value_missing", "quote_fallback",
+                        "invented_email")}
     c["expected"] = len(expected)
     problems: List[str] = []
     warnings: List[str] = []
@@ -475,11 +493,23 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
         if not e.get("cond") and t.condition:
             c["cond_extra"] += 1
             problems.append(f"gereksiz koşul: {e['tool']} ({t.task_id}) koşul={t.condition!r}")
-        text = t.task_instruction.casefold()
-        missing_vals = [v for v in e.get("contains", []) if v.casefold() not in text]
+        # Değerler artık talimatta değil, kullanıcının sözlerinden yapılan alıntılarda.
+        quoted = _fold(" ".join(t.user_quotes))
+        message = _fold(q)
+        missing_vals = []
+        for v in e.get("contains", []):
+            fv = _fold(v)
+            if fv in message:
+                if fv not in quoted:
+                    missing_vals.append(v)
+            else:
+                # Mesajda birebir yok: göreli ifadeden çözülmüş tarih ("yarın" -> ISO).
+                rel = [w for w in _RELATIVE_DATE_WORDS if w in message + " "]
+                if rel and not any(w in quoted + " " for w in rel):
+                    missing_vals.append(v)
         if missing_vals:
             c["value_missing"] += 1
-            problems.append(f"talimatta eksik değer: {e['tool']} ({t.task_id}) {missing_vals}")
+            problems.append(f"alıntıda eksik değer: {e['tool']} ({t.task_id}) {missing_vals}")
 
     # Beklenmeyen bağımlılıklar: hata değil (paralelliği azaltır), bilgi olarak.
     expected_edges = {(tool_task[p].task_id, tool_task[e["tool"]].task_id)
@@ -491,11 +521,30 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
                 c["dep_extra"] += 1
                 warnings.append(f"beklenmeyen bağımlılık: {t.task_id} -> {d}")
 
+    # Alıntı doğrulaması (gerçek akıştaki gibi) ve planlayıcının eklediği adresler.
+    from assistant import quote_found
+    message_emails = {m.casefold() for m in _EMAIL_RE.findall(q)}
+    for t in tasks:
+        if not t.user_quotes:
+            c["quote_fallback"] += 1
+            warnings.append(f"{t.task_id}: alıntı yok (ajan tüm mesajı görür)")
+        else:
+            bad = [x for x in t.user_quotes if not quote_found(x, q)]
+            if bad:
+                c["quote_fallback"] += 1
+                warnings.append(f"{t.task_id}: alıntı mesajda yok (ajan tüm mesajı görür): {bad[0][:60]!r}")
+        written = " ".join([t.task_instruction, t.condition] + list(t.user_quotes))
+        invented = sorted({m for m in _EMAIL_RE.findall(written) if m.casefold() not in message_emails})
+        if invented:
+            c["invented_email"] += 1
+            problems.append(f"EKLENEN ADRES: {t.task_id} mesajda olmayan adres yazdı: {invented}")
+
     for ti, t in enumerate(tasks):
         tag = expected[task_to_exp[ti]]["tool"] if ti in task_to_exp else "?"
         cond = f" | koşul={t.condition!r}" if t.condition else ""
         dep = f" | bağımlılık={t.depends_on}" if t.depends_on else ""
         lines.append(f"      {t.task_id} -> {t.agent_id} [{tag}] {t.task_instruction}{dep}{cond}")
+        lines.append(f"         alıntı={t.user_quotes}")
         lines.append(f"         sorgular={t.search_queries} adaylar={cands[t.task_id]}")
 
     return PlanEval(q, not problems, problems, warnings, lines, c, seconds)
@@ -548,7 +597,9 @@ async def run(set_name: str, repeat: int, show_all: bool) -> bool:
     print(f"  Eksik bağımlılık                    {tot['dep_missing']}")
     print(f"  Beklenmeyen bağımlılık (uyarı)      {tot['dep_extra']}")
     print(f"  Koşul eksik / gereksiz koşul        {tot['cond_missing']} / {tot['cond_extra']}")
-    print(f"  Talimatta eksik değer               {tot['value_missing']}")
+    print(f"  Alıntıda eksik değer                {tot['value_missing']}")
+    print(f"  Alıntı yok/bulunamadı (tüm mesaja düşer)  {tot['quote_fallback']}")
+    print(f"  Mesajda olmayan adres ekledi        {tot['invented_email']}")
     print(f"  Ortalama planlama süresi            {mean(e.seconds for e in all_evals):.1f} sn")
     if repeat > 1:
         flaky = [q for q, k in per_query_ok.items() if 0 < k < repeat]
