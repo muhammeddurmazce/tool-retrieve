@@ -190,7 +190,8 @@ def reply_email(email_id: str, reply_body: str) -> str:
     return f"{email_id} numaralı e-postaya yanıt gönderildi."
 
 @register_tool("mail", ["Gelen maili başka birine ilet", "E-postayı forward et",
-                        "Aldığım bir e-postayı başka bir adrese aktar", "Gelen e-postayı yöneticime ilet"])
+                        "Aldığım bir e-postayı başka bir adrese aktar", "Gelen e-postayı yöneticime ilet",
+                        "Okuduğum e-postayı hukuk müşavirliğine yönlendir"])
 def forward_email(email_id: str, recipient: str) -> str:
     """Mevcut bir e-postayı ekleriyle birlikte başka bir alıcıya yönlendirir (forward)."""
     return f"{email_id} numaralı e-posta {recipient} adresine iletildi."
