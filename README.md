@@ -1,0 +1,50 @@
+# tool-retrieve
+
+Çok ajanlı kurumsal asistan. Kullanıcının mesajı tek işlemlik alt isteklere bölünür. Her alt istek, Tool RAG ile bulunan araçlarla ilgili alanın ajanına (İK, Mail, Finans, IT, Ofis) yaptırılır. Araçlar sahtedir (102 araç, sabit veri döndürür).
+
+## Akış
+
+1. **Planlayıcı** (1 LLM çağrısı): mesajı alt isteklere böler. Her alt istekte ajan, tam talimat, arama ifadesi, bağımlılık ve koşul bulunur.
+2. **Plan doğrulama** (kod): şema, tekrarlı id, geçersiz ve döngüsel bağımlılık kontrol edilir.
+3. **Her alt istek** (bağımsızlar paralel, bağımlılar sırayla):
+   - Araç araması ajanın kendi alanında yapılır, en iyi 3 aday ajana bağlanır.
+   - Ajan aracı çağırır, eksik bilgiyi sorar, uygun araç olmadığını söyler veya koşulun sağlanmadığını bildirir.
+4. **Sentez** (1 LLM çağrısı): sonuçlar tek bir Türkçe yanıtta birleştirilir. Değerler yalnızca ham araç çıktılarından alınır.
+5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir.
+
+## Dosyalar
+
+| Dosya | İçerik |
+| --- | --- |
+| `assistant.py` | Planlayıcı, plan doğrulama, alt isteklerin yürütülmesi, sentez |
+| `specialized_agent.py` | ReAct ajanı ve kodda zorlanan kurallar (alan kilidi, okuma-yazma sırası, e-posta kontrolü) |
+| `retriever.py` | Tool RAG: çok vektörlü indeks, alan önce arama, isteğe bağlı BM25 hibrit ve reranker |
+| `tools_pool.py` | 102 sahte araç, örnek cümleler ve ayırt edici notlar |
+| `conversation.py` | Sohbet durumu |
+| `app.py`, `ui.html` | Web arayüzü (ek kütüphane gerektirmez) |
+| `main.py` | Konsoldan 4 örnek senaryo |
+| `eval_retrieval.py` | Araç araması, seçim akışı karşılaştırması ve 18 uçtan uca senaryo |
+| `eval_planner.py` | Planlayıcı test seti |
+
+## Kurulum
+
+```
+python -m venv venv
+pip install -r requirements.txt
+cp config.example.py config.py   # sunucu adresi, model adları
+```
+
+## Çalıştırma ve ölçüm
+
+```
+python app.py                                       # http://127.0.0.1:8765
+python main.py                                      # ONAY_SOR=1 ile yazma işlemleri onay ister
+
+python eval_retrieval.py --set dev                  # araç araması (LLM çağrısı yok)
+python eval_retrieval.py --set heldout --compare-selection
+python eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
+python eval_planner.py --set dev --repeat 3
+python eval_planner.py --set heldout --repeat 3
+```
+
+**Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir.

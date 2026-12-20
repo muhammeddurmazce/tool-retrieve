@@ -1,0 +1,5 @@
+langchain-core
+langchain-openai   # yalnızca config.example.py içindir; başka sağlayıcı kullanıyorsanız onun paketini kurun
+pydantic>=2
+numpy
+tzdata             # Windows'ta Europe/Istanbul saat dilimi için
