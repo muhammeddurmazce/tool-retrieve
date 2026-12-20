@@ -1531,6 +1531,23 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
     return executed, problems
 
 
+def select_items(items: list, spec: Optional[str], key=lambda x: x) -> list:
+    """
+    --queries filtresi: virgülle ayrılmış parçalar. Sayı olan parça setteki 1'den
+    başlayan sıra numarasıdır (raporlardaki [i/N] ile aynı); diğerleri metinde
+    (Türkçe büyük/küçük harf duyarsız) aranır. Boşsa tüm set döner.
+    Döner: [(sıra numarası, öğe), ...]
+    """
+    if not spec:
+        return list(enumerate(items, 1))
+    fold = lambda s: s.replace("İ", "i").replace("I", "ı").casefold()
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    nums = {int(p) for p in parts if p.isdigit()}
+    texts = [fold(p) for p in parts if not p.isdigit()]
+    return [(i, it) for i, it in enumerate(items, 1)
+            if i in nums or any(t in fold(key(it)) for t in texts)]
+
+
 def _scenario_matches(name: str, name_filter: Optional[str]) -> bool:
     """'5' veya '5,8' numarayla tam eşleşir; diğer metinler ada göre aranır."""
     import re
@@ -1665,6 +1682,10 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
     parser.add_argument("--repeat", type=int, default=1,
                         help="--scenarios ile: her senaryoyu N kez çalıştır")
+    parser.add_argument("--queries", default=None,
+                        help="--set ile (ve --compare-selection): yalnızca seçilen sorgular. Virgülle ayrılmış; "
+                             "sayılar setteki sıra numarası ([i/N]), diğerleri sorgu metninde aranır "
+                             "(ör. '1,3,7' veya 'bordro,BES')")
     parser.add_argument("--only", default=None,
                         help="--scenarios ile: senaryo numarası/numaraları (ör. '5' veya '5,8') ya da addaki bir metin (ör. 'koşul')")
     parser.add_argument("--all-diagnostics", action="store_true",
@@ -1675,6 +1696,15 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     global _ACTIVE
     _ACTIVE = LABELED + HELDOUT if args.set == "all" else DATASETS[args.set]
+    if args.queries:
+        chosen = select_items(_ACTIVE, args.queries, key=lambda x: x[0])
+        if not chosen:
+            print(f"--queries {args.queries!r} hiçbir sorguyla eşleşmedi.")
+            return 2
+        print(f"Seçilen {len(chosen)} sorgu ({args.set} setindeki sıra numarasıyla):")
+        for i, (q, _t) in chosen:
+            print(f"  #{i:<3} {q}")
+        _ACTIVE = [it for _, it in chosen]
     user_context = "none" if args.no_user_message else args.user_context
 
     unknown = {t for _, t in LABELED + HELDOUT if t and t not in ALL_TOOLS}

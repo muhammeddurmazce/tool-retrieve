@@ -550,14 +550,40 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
     return PlanEval(q, not problems, problems, warnings, lines, c, seconds)
 
 
+def select_items(items: list, spec: Optional[str], key=lambda x: x) -> list:
+    """
+    --queries filtresi: virgülle ayrılmış parçalar. Sayı olan parça setteki 1'den
+    başlayan sıra numarasıdır (raporlardaki [i/N] ile aynı); diğerleri metinde
+    (Türkçe büyük/küçük harf duyarsız) aranır. Boşsa tüm set döner.
+    Döner: [(sıra numarası, öğe), ...]
+    """
+    if not spec:
+        return list(enumerate(items, 1))
+    fold = lambda s: s.replace("İ", "i").replace("I", "ı").casefold()
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    nums = {int(p) for p in parts if p.isdigit()}
+    texts = [fold(p) for p in parts if not p.isdigit()]
+    return [(i, it) for i, it in enumerate(items, 1)
+            if i in nums or any(t in fold(key(it)) for t in texts)]
+
+
 def _pct(a: int, b: int) -> str:
     return f"{100 * a / b:5.1f}%" if b else "   - "
 
 
-async def run(set_name: str, repeat: int, show_all: bool) -> bool:
+async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None) -> bool:
     from assistant import AssistantOrchestrator
 
     items = _dev_set() + _heldout_set() if set_name == "all" else SETS[set_name]()
+    if queries:
+        chosen = select_items(items, queries, key=lambda it: it["q"])
+        if not chosen:
+            print(f"--queries {queries!r} hiçbir mesajla eşleşmedi.")
+            return False
+        print(f"Seçilen {len(chosen)} mesaj ({set_name} setindeki sıra numarasıyla):")
+        for i, it in chosen:
+            print(f"  #{i:<3} {it['q'][:100]}")
+        items = [it for _, it in chosen]
     unknown = {a["tool"] for it in items for a in it["actions"] if a["tool"] not in ALL_TOOLS}
     unknown |= {p for it in items for a in it["actions"] for p in a.get("after", []) if p not in ALL_TOOLS}
     if unknown:
@@ -620,11 +646,14 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--show-all", action="store_true", help="Doğru planların ayrıntısını da göster")
+    parser.add_argument("--queries", default=None,
+                        help="Yalnızca seçilen mesajlar. Virgülle ayrılmış; sayılar setteki sıra numarası "
+                             "([i/N]), diğerleri mesaj metninde aranır (ör. '1,7,34' veya 'vergi')")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
-    ok = await run(args.set, max(1, args.repeat), args.show_all)
+    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries)
     return 0 if ok else 1
 
 
