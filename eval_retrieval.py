@@ -378,6 +378,15 @@ NEEDS_INFO_DEV: Dict[str, str] = {
     "müşteri ziyareti için şirket arabası lazım": "date, destination",
 }
 
+# HELDOUT etiketleri, yukarıdaki etiketleme kuralına göre (dönem politikası ve imza
+# dahil) 2026-12-20'de yalnızca kurala bakılarak gözden geçirildi; model çıktısına
+# bakılmadı. Değişiklik gerekmedi:
+#   - Dönem parametreli okuma sorgularının hepsinde dönem verilmiş (nisan, ekim, 2025,
+#     15 ocak, cuma); kaldırılacak dönem etiketi yok.
+#   - Tarih isteyen yazma sorguları ya tarih içeriyor ya da tarih eksik olarak etiketli.
+#     "geçen hafta iki gün raporluydum" başlangıç günü vermediği için start_date eksik
+#     kalır (yazma aracında tarih varsayılmaz).
+#   - İmza içeren heldout sorgusu yok.
 NEEDS_INFO_HELDOUT: Dict[str, str] = {
     "geçen hafta iki gün raporluydum, sisteme işle": "report_no, start_date",
     "astlarımdan Can'ın izin isteği onayımı bekliyor, onayla": "request_id",
