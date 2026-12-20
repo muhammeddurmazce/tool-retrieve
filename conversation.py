@@ -4,7 +4,8 @@ bilgi bekleyen işlemler.
 
 Durum yalnızca bellekte tutulur. Planlayıcıya kısa bir bağlam metni olarak
 verilir; planlayıcı yeni mesajı bu bağlamla yorumlar (ör. bekleyen bir sorunun
-cevabıysa ilgili işlemi eksiksiz talimatla yeniden planlar).
+cevabıysa ilgili işlemi yeniden planlar). Bekleyen ve yapılmış işlemler kullanıcının
+o işle ilgili sözlerini (alıntılarını) taşır; planlayıcı yeni planda bunları kopyalar.
 """
 
 from dataclasses import dataclass, field
@@ -28,10 +29,15 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _quotes_text(quotes: List[str]) -> str:
+    return " / ".join(f'"{_clip(q, MAX_OUTPUT_CHARS)}"' for q in quotes)
+
+
 @dataclass
 class DoneAction:
     instruction: str
     outputs: List[str]
+    quotes: List[str] = field(default_factory=list)   # kullanıcının bu işle ilgili sözleri
 
 
 @dataclass
@@ -43,6 +49,7 @@ class PendingAction:
     questions: List[str] = field(default_factory=list)
     missing: List[str] = field(default_factory=list)
     waits_for: List[str] = field(default_factory=list)   # beklediği işlemlerin talimatları
+    quotes: List[str] = field(default_factory=list)      # kullanıcının bu işle ilgili sözleri
 
 
 @dataclass
@@ -74,10 +81,11 @@ class ConversationState:
         done: List[DoneAction] = []
         pending: List[PendingAction] = []
         for res in run.results:
+            task = plan_tasks.get(res.task_id)
+            quotes = list(task.user_quotes) if task else []
             if res.success:
-                done.append(DoneAction(res.task_instruction, res.verified_outputs()))
+                done.append(DoneAction(res.task_instruction, res.verified_outputs(), quotes))
             elif res.error_code in PENDING_CODES:
-                task = plan_tasks.get(res.task_id)
                 deps = task.depends_on if task else []
                 pending.append(PendingAction(
                     instruction=res.task_instruction,
@@ -87,6 +95,7 @@ class ConversationState:
                     questions=[m.get("question", "") for m in res.missing_info],
                     missing=[x for m in res.missing_info for x in m.get("missing", [])],
                     waits_for=[by_id[d].task_instruction for d in deps if d in by_id],
+                    quotes=quotes,
                 ))
         turn = Turn(user=user_query, assistant=run.response, done=done, pending=pending)
         self.turns.append(turn)
@@ -110,13 +119,16 @@ class ConversationState:
             parts.append("<yapilmis_islemler>")
             for d in done:
                 outs = " | ".join(_clip(o, MAX_OUTPUT_CHARS) for o in d.outputs) or "-"
-                parts.append(f"- {d.instruction} => {outs}")
+                said = f" (kullanıcının sözleri: {_quotes_text(d.quotes)})" if d.quotes else ""
+                parts.append(f"- {d.instruction}{said} => {outs}")
             parts.append("</yapilmis_islemler>")
 
         if self.pending:
             parts.append("<bekleyen_islemler>")
             for p in self.pending:
                 line = f"- [{p.agent_id}] {p.instruction}"
+                if p.quotes:
+                    line += f" | kullanıcının sözleri: {_quotes_text(p.quotes)}"
                 if p.condition:
                     line += f" | koşul: {p.condition}"
                 if p.status == "NEEDS_USER_INPUT":

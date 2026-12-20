@@ -4,7 +4,7 @@
 
 ## Akış
 
-1. **Planlayıcı** (1 LLM çağrısı): mesajı alt isteklere böler. Her alt istekte ajan, tam talimat, arama ifadesi, bağımlılık ve koşul bulunur.
+1. **Planlayıcı** (1 LLM çağrısı): mesajı alt isteklere böler. Her alt istekte ajan, değer içermeyen kısa bir talimat, kullanıcının o işle ilgili sözlerinden kelimesi kelimesine alıntılar (`user_quotes`), arama ifadesi, bağımlılık ve koşul bulunur. Ajan değerleri (tarih, adres, tutar, numara) planlayıcının yazdığı metinden değil, bu alıntılardan okur; böylece planlayıcının eklediği bir değer ajana ulaşmaz. Alıntı mesajda birebir bulunamazsa hiçbir şey engellenmez, ajan tüm mesajı görür.
 2. **Plan doğrulama** (kod): şema, tekrarlı id, geçersiz ve döngüsel bağımlılık kontrol edilir.
 3. **Her alt istek** (bağımsızlar paralel, bağımlılar sırayla):
    - Araç araması ajanın kendi alanında yapılır, en iyi 3 aday ajana bağlanır.
@@ -49,7 +49,8 @@ python eval_planner.py --set heldout --repeat 3
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
-python eval_retrieval.py --scenarios --no-user-message              # ajan orijinal mesajı görmeden
+python eval_retrieval.py --scenarios --user-context full            # ajan alıntı yerine tüm mesajı görür
+python eval_retrieval.py --scenarios --user-context none            # ajan yalnızca talimatı görür (alt sınır)
 ```
 
 `--compare-selection` varsayılan olarak alanı planlayıcıdan alır (gerçek akış). `--domain-source label` alanı etiketten alır; bu, planlayıcının hep doğru alanı seçtiği varsayımıyla ölçülen üst sınırdır.
