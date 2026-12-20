@@ -1,3 +1,4 @@
+#retriever
 """
 Tool RAG: kurumsal araç havuzu üzerinde araç arama ve seçme.
 
