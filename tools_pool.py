@@ -343,8 +343,8 @@ def get_meal_card_balance() -> str:
 
 @register_tool("finance", ["BES bireysel emeklilik kesintimi görüntüle", "Otomatik katılım fon durumum"], read_only=True)
 def get_pension_contributions() -> str:
-    """Çalışanın maaşından yapılan Bireysel Emeklilik (BES) kesinti geçmişini listeler."""
-    return "Toplam birikmiş BES katkı tutarınız: 42.600 TL (Aktif)."
+    """Çalışanın Bireysel Emeklilik (BES) hesabını gösterir: hesapta biriken toplam tutar, maaştan yapılan aylık katkı kesintisi ve hesabın durumu."""
+    return "BES hesabınızda biriken toplam tutar: 42.600 TL. Aylık maaş kesintisi: 1.250 TL. Hesap durumu: Aktif."
 
 @register_tool("finance", ["Kasa nakit ödeme talebi aç", "Küçük ofis harcaması için elden nakit iste"],
                not_for="Önceden yapılmış harcamanın masraf girişi submit_expense_report ile yapılır.")
