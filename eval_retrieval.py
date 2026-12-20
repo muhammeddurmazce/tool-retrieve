@@ -291,6 +291,8 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
 # Kurallar:
 #   - Göreli tarihler ("salı", "geçen ay", "yarın") eksik sayılmaz.
 #   - Serbest metinler (e-posta gövdesi, gerekçe, arıza açıklaması) eksik sayılmaz.
+#     İmza serbest metin değildir: kullanıcıya ait değerler (ad, unvan, telefon)
+#     içerir; verilmediyse eksiktir (ajan kuralı 8 ile aynı).
 #   - Dönem politikası (karar: 2026-12-20, ajan kuralı 8 ile aynı):
 #     * OKUMA araçlarında dönem (month, year, date_str, date) verilmemişse eksik
 #       SAYILMAZ: ajan içinde bulunulan dönemi varsayar ve cevabında yazar
