@@ -24,6 +24,7 @@ hot-desk/toplantı odası, VPN/MFA/AD) ağırlık ver.
 import argparse
 import asyncio
 import logging
+import re
 import sys
 from dataclasses import dataclass
 from statistics import mean
@@ -69,17 +70,17 @@ _REMOTE_DAY = _iso_span(11, 3)[1]   # bir çarşamba
 
 LABELED: List[Tuple[str, Optional[str]]] = [
     # --- İK ---
-    ("aylık bordro sorgulama", "get_monthly_payroll"),
+    ("aylık bordro sorgulamak istiyorum", "get_monthly_payroll"),
     ("kasım ayı net ücretim ne kadar yattı", "get_monthly_payroll"),
-    ("maaş bordrosu görüntüleme", "get_monthly_payroll"),
+    ("maaş bordrosu görüntülemek istiyorum", "get_monthly_payroll"),
     ("kalan yıllık izin bakiyesi", "get_leave_balance"),
     ("bu sene kaç gün tatil hakkım kaldı", "get_leave_balance"),
-    ("yıllık izin talebi oluşturma", "create_leave_request"),
+    ("yıllık izin talebi oluşturmak istiyorum", "create_leave_request"),
     ("aralık sonunda bir hafta izne çıkmak istiyorum", "create_leave_request"),
     ("izin talebi iptali", "cancel_leave_request"),
     ("hastalık raporu girişi", "report_sick_leave"),
     ("ekipte kimin ne zaman izinli olduğunu görmek istiyorum", "get_team_leave_calendar"),
-    ("çalışanımın izin isteğini onaylama", "approve_subordinate_leave"),
+    ("çalışanımın izin isteğini onaylamak istiyorum", "approve_subordinate_leave"),
     ("fazla mesai bildirimi", "request_overtime"),
     ("geçen yılki ikramiyelerim", "get_bonus_history"),
     ("yarın evden çalışacağım", "request_remote_work"),
@@ -87,32 +88,32 @@ LABELED: List[Tuple[str, Optional[str]]] = [
     ("babalık izni başvurusu", "request_parental_leave"),
     ("düğünüm için izin almam lazım", "request_marriage_leave"),
     ("dedemin cenazesi için izin", "request_bereavement_leave"),
-    ("vardiya çizelgesi sorgulama", "get_shift_schedule"),
+    ("vardiya çizelgesi sorgulamak istiyorum", "get_shift_schedule"),
     ("yıl sonu performans notum", "get_performance_review"),
     ("python eğitimine kaydolmak istiyorum", "enroll_training_course"),
     ("arkadaşımı açık pozisyona öneriyorum", "submit_employee_referral"),
-    ("adres ve telefon bilgisi güncelleme", "update_personal_contact_info"),
+    ("adres ve telefon bilgisi güncellemek istiyorum", "update_personal_contact_info"),
     ("özel sağlık sigortası kapsamı", "get_health_insurance_details"),
     ("unvan değişiklik geçmişi", "get_promotion_history"),
     ("şirketin uzaktan çalışma politikası nedir", "get_hr_policy_document"),
     # --- Mail ---
-    ("e-posta gönderme", "send_email"),
+    ("e-posta göndermek istiyorum", "send_email"),
     ("ayşe hanıma teşekkür maili yolla", "send_email"),
-    ("gelen kutusunda mail arama", "search_emails"),
-    ("taslak e-posta hazırlama", "create_email_draft"),
-    ("gelen maile cevap yazma", "reply_email"),
+    ("gelen kutusunda mail aramak istiyorum", "search_emails"),
+    ("taslak e-posta hazırlamak istiyorum", "create_email_draft"),
+    ("gelen maile cevap yazmak istiyorum", "reply_email"),
     ("bu maili ekibe ilet", "forward_email"),
     ("e-postayı yarın 09:00'da gönderilecek şekilde planla", "schedule_email"),
     ("ofis dışı otomatik yanıt kurulumu", "set_out_of_office"),
     ("izindeyken gelen maillere otomatik cevap ver", "set_out_of_office"),
-    ("mail imzası güncelleme", "update_email_signature"),
+    ("mail imzası güncellemek istiyorum", "update_email_signature"),
     ("yanlışlıkla gönderdiğim e-postayı geri al", "recall_sent_email"),
     ("bu adresten gelen spamleri engelle", "block_email_sender"),
     ("okunmamış maillerimin özeti", "get_unread_emails_summary"),
-    ("dağıtım listesine üye ekleme", "manage_distribution_list"),
+    ("dağıtım listesine üye eklemek istiyorum", "manage_distribution_list"),
     ("toplantı davetini kabul et", "respond_calendar_invite"),
     # --- Finans ---
-    ("masraf girişi yapma", "submit_expense_report"),
+    ("masraf girişi yapmak istiyorum", "submit_expense_report"),
     ("maaş avansı talebi", "request_salary_advance"),
     ("ay sonunu getiremiyorum maaşımdan avans çekmek istiyorum", "request_salary_advance"),
     ("maaş hesabı IBAN değişikliği", "update_bank_iban"),
@@ -120,20 +121,20 @@ LABELED: List[Tuple[str, Optional[str]]] = [
     ("şirket kartı limit artırımı", "request_corporate_card_limit"),
     ("müşteri ziyareti için kilometre ödemesi", "submit_mileage_claim"),
     ("almanya seyahati için harcırah", "request_travel_per_diem"),
-    ("tedarikçi faturası onaylama", "approve_vendor_invoice"),
+    ("tedarikçi faturası onaylamak istiyorum", "approve_vendor_invoice"),
     ("satın alma siparişi durumu", "get_purchase_order_status"),
-    ("yemek kartı bakiye sorgulama", "get_meal_card_balance"),
+    ("yemek kartı bakiye sorgulamak istiyorum", "get_meal_card_balance"),
     ("multinet kartımda ne kadar kaldı", "get_meal_card_balance"),
     ("bireysel emeklilik birikimim", "get_pension_contributions"),
     ("konut kredisi için bankaya maaş yazısı", "generate_bank_salary_letter"),
     ("kurumsal kart ekstresi", "get_corporate_card_statement"),
     ("muhasebe döviz kuru", "get_accounting_fx_rates"),
     # --- IT ---
-    ("VPN şifre sıfırlama", "reset_vpn_password"),
+    ("VPN şifre sıfırlamak istiyorum", "reset_vpn_password"),
     ("laptop ekranım kırıldı destek kaydı", "open_it_hardware_ticket"),
     ("figma lisansı talebi", "request_software_license"),
     ("windows hesabım kilitlendi", "unlock_ad_account"),
-    ("MFA sıfırlama", "reset_mfa_device"),
+    ("MFA sıfırlamak istiyorum", "reset_mfa_device"),
     ("telefonu değiştirdim authenticator kurulumu", "reset_mfa_device"),
     ("şüpheli e-posta bildirimi", "report_phishing_email"),
     ("misafir için wifi şifresi", "create_guest_wifi_credentials"),
@@ -145,7 +146,7 @@ LABELED: List[Tuple[str, Optional[str]]] = [
     ("toplantı odası rezervasyonu", "book_meeting_room"),
     ("hot-desk masa rezervasyonu", "book_hot_desk"),
     ("perşembe ofise geleceğim bana bir masa ayır", "book_hot_desk"),
-    ("otoparkta yer ayırtma", "reserve_parking_spot"),
+    ("otoparkta yer ayırtmak istiyorum", "reserve_parking_spot"),
     ("yarın arabamla geleceğim park yeri lazım", "reserve_parking_spot"),
     ("bugünkü yemek menüsü", "get_cafeteria_menu"),
     ("servis saatleri", "get_shuttle_schedule"),
@@ -290,56 +291,56 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
 #   - Serbest metinler (e-posta gövdesi, gerekçe, arıza açıklaması) eksik sayılmaz.
 #   - Dönem parametresi zorunlu olan okuma araçlarında (month, year, date_str, date)
 #     dönem hiç verilmemişse eksiktir; ajan sormalı, içinde bulunulan dönemi
-#     varsaymamalı ("aylık bordro sorgulama" -> month). "bu ay", "geçen yıl",
+#     varsaymamalı ("aylık bordro sorgulamak istiyorum" -> month). "bu ay", "geçen yıl",
 #     "bugünkü" gibi göreli dönemler eksik sayılmaz. (Karar: 2026-12-20.)
 #   - E-posta alanları için kişi adı yetmez; adres yoksa eksiktir (kod da adı
 #     reddeder: specialized_agent.invalid_email_arg).
 NEEDS_INFO_DEV: Dict[str, str] = {
     # --- Dönem verilmemiş okuma sorguları (dönem parametresi zorunlu) ---
-    "aylık bordro sorgulama": "month",
-    "maaş bordrosu görüntüleme": "month",
+    "aylık bordro sorgulamak istiyorum": "month",
+    "maaş bordrosu görüntülemek istiyorum": "month",
     "ekipte kimin ne zaman izinli olduğunu görmek istiyorum": "month",
-    "vardiya çizelgesi sorgulama": "month",
+    "vardiya çizelgesi sorgulamak istiyorum": "month",
     "yıl sonu performans notum": "year",
     "yıllık gelir vergisi belgesi": "year",
     "kurumsal kart ekstresi": "month",
     "muhasebe döviz kuru": "date_str",
     # İK
-    "yıllık izin talebi oluşturma": "start_date, end_date",
+    "yıllık izin talebi oluşturmak istiyorum": "start_date, end_date",
     "aralık sonunda bir hafta izne çıkmak istiyorum": "start_date, end_date",
     "izin talebi iptali": "request_id",
     "hastalık raporu girişi": "start_date, report_no",
-    "çalışanımın izin isteğini onaylama": "request_id",
+    "çalışanımın izin isteğini onaylamak istiyorum": "request_id",
     "fazla mesai bildirimi": "date, hours",
     "babalık izni başvurusu": "start_date",
     "düğünüm için izin almam lazım": "wedding_date",
     "dedemin cenazesi için izin": "start_date",
     "arkadaşımı açık pozisyona öneriyorum": "candidate_name, role",
-    "adres ve telefon bilgisi güncelleme": "phone, address",
+    "adres ve telefon bilgisi güncellemek istiyorum": "phone, address",
     # Mail
-    "e-posta gönderme": "recipient",
+    "e-posta göndermek istiyorum": "recipient",
     "ayşe hanıma teşekkür maili yolla": "recipient (e-posta adresi)",
-    "gelen kutusunda mail arama": "query",
-    "taslak e-posta hazırlama": "recipient",
-    "gelen maile cevap yazma": "email_id",
+    "gelen kutusunda mail aramak istiyorum": "query",
+    "taslak e-posta hazırlamak istiyorum": "recipient",
+    "gelen maile cevap yazmak istiyorum": "email_id",
     "bu maili ekibe ilet": "email_id, recipient",
     "e-postayı yarın 09:00'da gönderilecek şekilde planla": "recipient",
     "ofis dışı otomatik yanıt kurulumu": "start_date, end_date",
     "izindeyken gelen maillere otomatik cevap ver": "start_date, end_date",
-    "mail imzası güncelleme": "signature_text",
+    "mail imzası güncellemek istiyorum": "signature_text",
     "yanlışlıkla gönderdiğim e-postayı geri al": "email_id",
     "bu adresten gelen spamleri engelle": "sender_email",
-    "dağıtım listesine üye ekleme": "group_name, member_email",
+    "dağıtım listesine üye eklemek istiyorum": "group_name, member_email",
     "toplantı davetini kabul et": "invite_id",
     # Finans
-    "masraf girişi yapma": "amount, category",
+    "masraf girişi yapmak istiyorum": "amount, category",
     "maaş avansı talebi": "amount",
     "ay sonunu getiremiyorum maaşımdan avans çekmek istiyorum": "amount",
     "maaş hesabı IBAN değişikliği": "iban",
     "şirket kartı limit artırımı": "new_limit",
     "müşteri ziyareti için kilometre ödemesi": "kilometers, route",
     "almanya seyahati için harcırah": "days",
-    "tedarikçi faturası onaylama": "invoice_no",
+    "tedarikçi faturası onaylamak istiyorum": "invoice_no",
     "satın alma siparişi durumu": "po_number",
     "konut kredisi için bankaya maaş yazısı": "bank_name",
     # IT
@@ -352,7 +353,7 @@ NEEDS_INFO_DEV: Dict[str, str] = {
     "toplantı odası rezervasyonu": "room_name, date, start_time",
     "hot-desk masa rezervasyonu": "floor, date",
     "perşembe ofise geleceğim bana bir masa ayır": "floor",
-    "otoparkta yer ayırtma": "plate_number, date",
+    "otoparkta yer ayırtmak istiyorum": "plate_number, date",
     "yarın arabamla geleceğim park yeri lazım": "plate_number",
     "servis saatleri": "route",
     "ziyaretçi giriş kartı": "visitor_name, date",
@@ -404,54 +405,41 @@ DATASETS = {"dev": LABELED, "heldout": HELDOUT}
 
 
 # Dev'deki "arama ifadesi" biçimli doğru sorgular: kullanıcı cümlesi değil, işlemin veya
-# belgenin adı (çekimli fiil ve birinci tekil kişi eki yok: "masraf girişi yapma",
-# "kurumsal kart ekstresi"). Bu set araç araması için yazıldı; planlayıcıya verildiğinde
+# belgenin adı (çekimli fiil ve birinci tekil kişi eki yok: "kurumsal kart ekstresi",
+# "izin talebi iptali"). Bu set araç araması için yazıldı; planlayıcıya verildiğinde
 # gerçekçi bir kullanıcı mesajı değildir. compare_selection bunları ayrıca raporlar.
 # Liste sonuçlara bakılarak değil, yukarıdaki biçim kuralıyla çıkarıldı (2026-12-20).
+# -ma/-me ile biten 18 dev sorgusu (ör. "masraf girişi yapma") Türkçede olumsuz emir
+# olarak da okunur ("masraf girişi YAPMA"); ajanlar ve planlayıcı bunları "yapma"
+# diye anladı. Hepsi sonuca bakılmadan aynı kuralla "-mak/-mek istiyorum" biçimine
+# çevrildi (2026-12-20); eksik bilgi aynen eksik kaldı, etiketler değişmedi.
 SEARCH_PHRASE_DEV = {
-    'aylık bordro sorgulama',
-    'maaş bordrosu görüntüleme',
     'kalan yıllık izin bakiyesi',
-    'yıllık izin talebi oluşturma',
     'izin talebi iptali',
     'hastalık raporu girişi',
     'fazla mesai bildirimi',
     'vize başvurusu için çalışma belgesi',
     'babalık izni başvurusu',
-    'vardiya çizelgesi sorgulama',
-    'adres ve telefon bilgisi güncelleme',
     'özel sağlık sigortası kapsamı',
     'unvan değişiklik geçmişi',
-    'e-posta gönderme',
-    'gelen kutusunda mail arama',
-    'taslak e-posta hazırlama',
-    'gelen maile cevap yazma',
     'ofis dışı otomatik yanıt kurulumu',
-    'mail imzası güncelleme',
-    'dağıtım listesine üye ekleme',
-    'masraf girişi yapma',
     'maaş avansı talebi',
     'maaş hesabı IBAN değişikliği',
     'yıllık gelir vergisi belgesi',
     'şirket kartı limit artırımı',
     'müşteri ziyareti için kilometre ödemesi',
     'almanya seyahati için harcırah',
-    'tedarikçi faturası onaylama',
     'satın alma siparişi durumu',
-    'yemek kartı bakiye sorgulama',
     'konut kredisi için bankaya maaş yazısı',
     'kurumsal kart ekstresi',
     'muhasebe döviz kuru',
-    'VPN şifre sıfırlama',
     'figma lisansı talebi',
-    'MFA sıfırlama',
     'şüpheli e-posta bildirimi',
     'misafir için wifi şifresi',
     'ek monitör talebi',
     'git reposuna erişim izni',
     'toplantı odası rezervasyonu',
     'hot-desk masa rezervasyonu',
-    'otoparkta yer ayırtma',
     'bugünkü yemek menüsü',
     'servis saatleri',
     'ziyaretçi giriş kartı',
@@ -703,7 +691,7 @@ async def _agent_decision(
 
     out = {"reads": [], "writes": [], "call_args": [], "abstained": False, "asked": [],
            "condition_skip": False, "text": "", "error": None, "error_kind": None,
-           "no_candidates": False, "tool_errors": [], "email_guard": []}
+           "no_candidates": False, "tool_errors": [], "email_guard": [], "asked_text": []}
     if agent is None:
         out["error"], out["error_kind"] = "ajan bulunamadı", "ajan yok"
         return out
@@ -738,6 +726,7 @@ async def _agent_decision(
                 elif name == NEEDS_INFO_TOOL_NAME:
                     args = c.get("args") or {}
                     out["asked"].append(args.get("missing") or args.get("question") or "?")
+                    out["asked_text"].append(f"{args.get('missing') or ''} {args.get('question') or ''}")
                     messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
                 elif name == CONDITION_TOOL_NAME and condition:
                     out["condition_skip"] = True
@@ -748,6 +737,7 @@ async def _agent_decision(
                     # bunu "bilgi istedi" sayar; modelin isteği email_guard'da görünür.
                     field_name, value = invalid_email_arg(c.get("args") or {})
                     out["asked"].append([f"{value} e-posta adresi" if value else "e-posta adresi"])
+                    out["asked_text"].append(f"{field_name} e-posta adresi")
                     out["email_guard"].append(f"{name}.{field_name}={value!r}")
                     messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
                 elif name in READ_ONLY_TOOLS and name in allowed:
@@ -803,6 +793,7 @@ def _merge_decisions(decisions: List[dict]) -> dict:
         "no_candidates": all(d.get("no_candidates") for d in decisions),
         "tool_errors": [x for d in decisions for x in d.get("tool_errors", [])],
         "email_guard": [x for d in decisions for x in d.get("email_guard", [])],
+        "asked_text": [x for d in decisions for x in d.get("asked_text", [])],
     }
 
 
@@ -829,9 +820,94 @@ def _describe(d: dict) -> str:
 
 _OK_CATEGORIES = {"doğru araç", "bilgi istedi"}
 
+# Sorulan alanın kontrolü: ajanın "bilgi istedi" kararı, NEEDS_INFO etiketindeki eksik
+# parametrelerden EN AZ BİRİNİ soruyorsa doğru sayılır. Başka bir şey soruyorsa (ör. banka
+# yazısı için banka adı eksikken yanlış aracın parametresi olan yılı soruyorsa) bu
+# "başka bilgi istedi" olur ve doğru sayılmaz. Ajan eksikleri Türkçe ya da parametre
+# adıyla yazabildiği için her parametreye eş anlamlı kökler verildi; kökler kelime başında
+# aranır. Tablo parametrelerin anlamından yazıldı, ajan çıktılarına bakılarak değil.
+_PARAM_SYNONYMS: Dict[str, List[str]] = {
+    "address": ["adres"],
+    "amount": ["tutar", "miktar", "meblağ", "ücret", "fiyat", "kaç tl", "para"],
+    "bank_name": ["banka"],
+    "candidate_name": ["aday", "isim", "ad soyad", "adı", "kişi"],
+    "category": ["kategori", "tür", "gider türü", "masraf türü", "harcama türü"],
+    "country": ["ülke"],
+    "date": ["tarih", "gün", "ne zaman", "zaman"],
+    "date_str": ["tarih", "gün", "ne zaman"],
+    "days": ["gün", "süre", "kaç gün"],
+    "db_name": ["veritaban", "veri taban", "database", "db"],
+    "dest_ip": ["ip", "hedef", "adres"],
+    "destination": ["varış", "hedef", "nereye", "gidilecek", "güzergah", "adres", "konum", "yer", "rota", "location"],
+    "duration_hours": ["süre", "saat"],
+    "email_id": ["e-posta kimliğ", "mail kimliğ", "ileti", "hangi e-posta", "hangi mail",
+                 "hangi ileti", "iletilecek", "e-posta id", "mail id", "mesaj"],
+    "end_date": ["tarih", "bitiş", "dönüş", "gün", "ne zaman", "date"],
+    "floor": ["kat", "konum", "yer", "lokasyon", "location"],
+    "group_name": ["grup", "liste", "dağıtım"],
+    "guest_name": ["misafir", "isim", "ad soyad", "adı"],
+    "hours": ["saat", "süre"],
+    "iban": ["iban", "hesap"],
+    "invite_id": ["davet", "toplantı"],
+    "invoice_no": ["fatura"],
+    "kilometers": ["kilometre", "km", "mesafe"],
+    "location": ["konum", "yer", "lokasyon", "kat", "masa", "oda", "nere", "floor"],
+    "member_email": ["e-posta", "mail", "adres", "üye"],
+    "month": ["ay", "ayı", "ayın", "aylık", "dönem"],
+    "new_limit": ["limit", "tutar", "miktar"],
+    "phone": ["telefon", "numara", "gsm"],
+    "plate_number": ["plaka"],
+    "platform": ["platform", "işletim", "cihaz", "ios", "android"],
+    "po_number": ["sipariş", "po"],
+    "query": ["arama", "aranacak", "anahtar", "kelime", "sorgu", "konu", "gönderen", "ne ara"],
+    "ram_gb": ["ram", "bellek", "hafıza"],
+    "recipient": ["alıcı", "e-posta", "mail", "adres", "kime"],
+    "recipient_address": ["alıcı", "adres", "teslim", "gönderilecek"],
+    "repo_name": ["repo", "depo"],
+    "report_no": ["rapor"],
+    "request_id": ["talep", "istek", "kimlik", "numara", "kayıt"],
+    "role": ["pozisyon", "rol", "görev", "unvan", "ilan"],
+    "room_name": ["oda", "salon"],
+    "route": ["güzergah", "hat", "durak", "rota", "nereden", "semt", "servis"],
+    "sender": ["gönderen", "kimden", "adres"],
+    "sender_email": ["gönderen", "e-posta", "mail", "adres"],
+    "signature_text": ["imza", "unvan", "metin"],
+    "source_ip": ["ip", "kaynak", "adres"],
+    "start_date": ["tarih", "başlangıç", "gün", "ne zaman", "date"],
+    "start_time": ["saat", "zaman", "başlangıç"],
+    "subject": ["konu", "başlık"],
+    "username": ["kullanıcı", "hesap"],
+    "visitor_name": ["ziyaretçi", "misafir", "isim", "ad soyad", "adı"],
+    "wedding_date": ["düğün", "nikah", "tarih"],
+    "year": ["yıl", "sene", "dönem"],
+}
 
-def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
-    """Doğru (kapsam içi) bir sorguda ajanın davranışını sınıflandırır."""
+
+def _tr_fold(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").casefold()
+
+
+def _expected_missing(label: str) -> List[str]:
+    """NEEDS_INFO değerinden parametre adları: 'recipient (e-posta adresi)' -> ['recipient']."""
+    return [p for p in (re.sub(r"\(.*?\)", "", x).strip() for x in label.split(",")) if p]
+
+
+def _asked_expected_field(d: dict, label: str) -> bool:
+    """Ajanın sorduğu bilgi, etiketteki eksik parametrelerden en az birine karşılık geliyor mu?"""
+    text = _tr_fold(" ".join(d.get("asked_text") or [" ".join(map(str, d["asked"]))]))
+    for param in _expected_missing(label):
+        stems = [param, param.replace("_", " ")] + _PARAM_SYNONYMS.get(param, [])
+        if any(re.search(r"(?<!\w)" + re.escape(_tr_fold(st)), text) for st in stems):
+            return True
+    return False
+
+
+def _classify_positive(d: dict, expected: str, needs_info) -> str:
+    """
+    Doğru (kapsam içi) bir sorguda ajanın davranışını sınıflandırır. needs_info,
+    NEEDS_INFO etiketidir (eksik parametreler, ör. "start_date, end_date") ya da bilgi
+    tamsa boştur.
+    """
     from tools_pool import READ_ONLY_TOOLS
 
     if d["error"]:
@@ -845,7 +921,11 @@ def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
         if called:
             return "uydurma riski"          # bilgi eksikken araç çağrıldı
         if d["asked"]:
-            return "bilgi istedi" if expected in d["bound"] else "bilgi istedi (araç bağlı değil)"
+            if expected not in d["bound"]:
+                return "bilgi istedi (araç bağlı değil)"
+            if isinstance(needs_info, str) and not _asked_expected_field(d, needs_info):
+                return "başka bilgi istedi"
+            return "bilgi istedi"
     else:
         if called:
             return "doğru araç"
@@ -857,7 +937,7 @@ def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
     return "hiçbiri"
 
 
-def _classify(d: dict, expected: Optional[str], needs_info: bool) -> Tuple[str, bool]:
+def _classify(d: dict, expected: Optional[str], needs_info) -> Tuple[str, bool]:
     """(kategori, doğru mu). Hata her zaman 'hata' ve doğru değil; kapsam dışında da."""
     if d["error"]:
         return "hata", False
@@ -1046,7 +1126,7 @@ async def compare_selection(
                 d["bound"] = [x for dd in decisions for x in dd["bound"]]
                 d["agent_domain"] = decisions[0]["agent_domain"]
             d["sec"] = time.perf_counter() - t0
-            d["cat"], d["ok"] = _classify(d, expected, needs_info)
+            d["cat"], d["ok"] = _classify(d, expected, NEEDS_INFO.get(q, ""))
             row[mode] = d
 
         a, b = row["reranker"], row["agent"]
@@ -1114,6 +1194,7 @@ async def compare_selection(
         for label, cat in (
             ("Planlayıcı reddetti (işlem planlamadı)", "planlayıcı reddetti"),
             ("Bilgi eksikken aracı çağırdı (uydurma)", "uydurma riski"),
+            ("Bilgi eksikken başka bir bilgiyi sordu", "başka bilgi istedi"),
             ("Bilgi tamken gereksiz soru", "gereksiz soru"),
             ("Doğru araç bağlıyken yanlış ret", "yanlış ret"),
             ("Ret: doğru araç hiç bağlanmadı", "ret (doğru araç bağlı değil)"),
