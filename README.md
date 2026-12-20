@@ -50,4 +50,4 @@ python eval_planner.py --set heldout --repeat 3
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 ```
 
-**Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir.
+**Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı).
