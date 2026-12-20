@@ -447,6 +447,55 @@ SEARCH_PHRASE_DEV = {
 }
 
 
+_REROUTE_THRESHOLDS = (0.0, 0.02, 0.03, 0.05, 0.08, 0.10, 0.15)
+
+
+async def reroute_sweep(items: Sequence[Tuple[str, Optional[str]]]) -> None:
+    """
+    Alan dışı skor yönlendirmesi (AssistantOrchestrator.reroute_margin) için eşik taraması.
+    Yalnızca embedding kullanır (LLM yok). Her doğru sorgu, sorgu metni arama ifadesi
+    olarak, her ajan alanında aranır:
+      - doğru alanda aranınca fark >= eşik ise istek doğru alandan YANLIŞLIKLA ayrılır (zarar);
+      - yanlış alanda aranınca fark >= eşik ve en iyi araç doğru alandaysa istek KURTARILIR;
+        başka bir yanlış alana gidiyorsa "yanlıştan yanlışa" sayılır.
+    Kendi alanında hiç aday yoksa bu kural devreye girmez (mevcut yönlendirme), sayılmaz.
+    Not: gerçek akışta arama ifadelerini planlayıcı yazar; burada sorgu metni kullanılır
+    (yaklaşık ölçüm). Yalnızca dev'de koşulur.
+    """
+    from assistant import AGENT_DOMAINS, best_foreign_gap
+
+    retriever = DomainToolRetriever()
+    domains = sorted(set(AGENT_DOMAINS.values()))
+    pos = [(q, t) for q, t in items if t]
+    stay: List[Tuple[float, str, str]] = []      # (fark, sorgu, gideceği araç) doğru alanda
+    wrong: List[Tuple[float, bool, str, str]] = []  # (fark, doğru alana mı, sorgu, alan)
+    for q, t in pos:
+        right = TOOL_DOMAINS.get(t)
+        for d in domains:
+            res = await retriever.retrieve(q, [q], domain=d)
+            g = best_foreign_gap(res, d)
+            if g is None:
+                continue
+            g_domain, gap, g_tool = g
+            if d == right:
+                stay.append((gap, q, g_tool))
+            else:
+                wrong.append((gap, g_domain == right, q, d))
+    print(f"\n### Alan dışı skor yönlendirmesi: eşik taraması ({len(pos)} doğru sorgu, "
+          f"{len(domains)} alan; arama ifadesi = sorgu metni)")
+    print(f"  {'eşik':>6}  {'doğru alandan ayrılır':>22}  {'yanlış alandan kurtarılır':>26}  {'yanlıştan yanlışa':>18}")
+    for th in _REROUTE_THRESHOLDS:
+        harm = sum(1 for gap, _q, _t in stay if gap >= th)
+        rescue = sum(1 for gap, ok, _q, _d in wrong if gap >= th and ok)
+        sideways = sum(1 for gap, ok, _q, _d in wrong if gap >= th and not ok)
+        print(f"  {th:>6.2f}  {harm:>15}/{len(stay):<6}  {rescue:>19}/{len(wrong):<6}  {sideways:>18}")
+    risky = sorted(stay, reverse=True)[:8]
+    if risky:
+        print("  Doğru alandayken en büyük farklar (yanlış ayrılma riski):")
+        for gap, q, tool in risky:
+            print(f"    {gap:+.3f}  {q!r} -> {tool}")
+
+
 def _check_needs_info_labels() -> List[str]:
     """NEEDS_INFO anahtarları ilgili setteki doğru sorgulardan biri olmalı."""
     problems: List[str] = []
@@ -1665,6 +1714,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Tek sorgunun tamamı için saniye (varsayılan 180)")
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev",
                         help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (hiç bakılmamış), all")
+    parser.add_argument("--reroute-sweep", action="store_true",
+                        help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması "
+                             "(yalnızca embedding, LLM çağrısı yok)")
     parser.add_argument("--compare-selection", action="store_true",
                         help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
     parser.add_argument("--top-k", type=int, default=3, help="--compare-selection: agent modunda aday sayısı")
@@ -1714,6 +1766,13 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if label_problems:
         print("NEEDS_INFO etiketlerinde sorun:\n  " + "\n  ".join(label_problems))
         return 2
+
+    if args.reroute_sweep:
+        if args.set != "dev":
+            print("--reroute-sweep yalnızca --set dev ile koşulur (eşik heldout'ta seçilmez).")
+            return 2
+        await reroute_sweep(_ACTIVE)
+        return 0
 
     if args.compare_selection:
         await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
