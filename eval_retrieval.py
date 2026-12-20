@@ -697,13 +697,13 @@ async def _agent_decision(
     from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
     from specialized_agent import (
         ABSTAIN_TOOL_NAME, CONDITION_TOOL_NAME, NEEDS_INFO_TOOL_NAME, SpecializedAgent,
-        ask_user_for_missing_info, condition_not_met, no_suitable_tool,
+        ask_user_for_missing_info, condition_not_met, invalid_email_arg, no_suitable_tool,
     )
     from tools_pool import READ_ONLY_TOOLS
 
     out = {"reads": [], "writes": [], "call_args": [], "abstained": False, "asked": [],
            "condition_skip": False, "text": "", "error": None, "error_kind": None,
-           "no_candidates": False, "tool_errors": []}
+           "no_candidates": False, "tool_errors": [], "email_guard": []}
     if agent is None:
         out["error"], out["error_kind"] = "ajan bulunamadı", "ajan yok"
         return out
@@ -742,6 +742,14 @@ async def _agent_decision(
                 elif name == CONDITION_TOOL_NAME and condition:
                     out["condition_skip"] = True
                     messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
+                elif invalid_email_arg(c.get("args") or {}) is not None:
+                    # Gerçek akıştaki kod güvencesi (SpecializedAgent): e-posta alanında geçerli
+                    # adres yoksa çağrı çalıştırılmaz, kullanıcıya adres sorulur. Ölçüm de
+                    # bunu "bilgi istedi" sayar; modelin isteği email_guard'da görünür.
+                    field_name, value = invalid_email_arg(c.get("args") or {})
+                    out["asked"].append([f"{value} e-posta adresi" if value else "e-posta adresi"])
+                    out["email_guard"].append(f"{name}.{field_name}={value!r}")
+                    messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
                 elif name in READ_ONLY_TOOLS and name in allowed:
                     out["reads"].append(name)
                     out["call_args"].append((name, c.get("args") or {}))
@@ -772,7 +780,7 @@ def _error_decision(kind: str, message: str) -> dict:
     """Ajan çalıştırılmadan hata olarak biten bir alt isteğin kaydı."""
     return {"reads": [], "writes": [], "call_args": [], "abstained": False, "asked": [],
             "condition_skip": False, "text": "", "error": f"{kind}: {message}"[:160],
-            "error_kind": kind, "no_candidates": False, "tool_errors": [], "bound": [],
+            "error_kind": kind, "no_candidates": False, "tool_errors": [], "email_guard": [], "bound": [],
             "agent_domain": None}
 
 
@@ -794,6 +802,7 @@ def _merge_decisions(decisions: List[dict]) -> dict:
         "error_kind": next((d["error_kind"] for d in decisions if d["error"]), None),
         "no_candidates": all(d.get("no_candidates") for d in decisions),
         "tool_errors": [x for d in decisions for x in d.get("tool_errors", [])],
+        "email_guard": [x for d in decisions for x in d.get("email_guard", [])],
     }
 
 
@@ -807,7 +816,8 @@ def _describe(d: dict) -> str:
     if d["asked"]:
         asked = d["asked"][0]
         asked = ", ".join(map(str, asked)) if isinstance(asked, (list, tuple)) else str(asked)
-        return f"BİLGİ İSTEDİ:[{asked[:40]}]"
+        guard = " (kod: e-posta)" if d.get("email_guard") else ""
+        return f"BİLGİ İSTEDİ{guard}:[{asked[:40]}]"
     if d["abstained"]:
         return "REDDETTİ" + ("(aday yok)" if d.get("no_candidates") else "")
     if d.get("condition_skip"):
@@ -968,6 +978,7 @@ async def compare_selection(
         use_planner = domain_source == "planner" or not expected
         plan = await _plan_for_query(orch, q) if use_planner else None
         row["n_tasks"] = len(plan["tasks"]) if plan else 1
+        row["plan_tasks"] = plan["tasks"] if plan else []
         user_message = q if pass_user_message else ""
 
         for mode in modes:
@@ -994,7 +1005,7 @@ async def compare_selection(
             elif plan["rejected"]:
                 d = {"reads": [], "writes": [], "call_args": [], "abstained": True, "asked": [],
                      "condition_skip": False, "text": "", "error": None, "error_kind": None,
-                     "no_candidates": False, "tool_errors": [],
+                     "no_candidates": False, "tool_errors": [], "email_guard": [],
                      "planner_rejected": True, "bound": [], "agent_domain": None}
             else:
                 routed = []   # (alt istek, ajan, araçlar, hata)
@@ -1046,6 +1057,12 @@ async def compare_selection(
             if needs_info:
                 label += f" | eksik: {NEEDS_INFO[q]}"
             lines = [f"  [{i:>2}/{len(_ACTIVE)}] {mark} {q!r} beklenen={label}{multi}"]
+            for t in row["plan_tasks"]:
+                # Planlayıcının bu sorgudan çıkardığı alt istek(ler): hatanın planlayıcıda mı
+                # ajanda mı olduğunu ayırmak için.
+                cond = f" | koşul: {t.condition}" if t.condition else ""
+                lines.append(f"         plan:     {t.agent_id} | {t.task_instruction!r} | "
+                             f"sorgular={t.search_queries}{cond}")
             for mode in modes:
                 d = row[mode]
                 lines.append(f"         {mode + ':':<9} {'OK ' if d['ok'] else 'HATA'} {d['cat']:<24} "
@@ -1057,6 +1074,8 @@ async def compare_selection(
                     lines.append(f"                   ajan yanıtı: {d['text'][:120]!r}")
                 if d.get("tool_errors"):
                     lines.append(f"                   araç çağrı hataları (modele döndü): {d['tool_errors']}")
+                if d.get("email_guard"):
+                    lines.append(f"                   e-posta güvencesi çağrıyı durdurdu: {d['email_guard']}")
             print("\n".join(lines), flush=True)
         else:
             print(f"  [{i:>2}/{len(_ACTIVE)}] ikisi de OK  {q!r}{multi}", flush=True)
@@ -1105,6 +1124,8 @@ async def compare_selection(
             if cat == "planlayıcı reddetti" and domain_source == "label":
                 continue
             print(f"  {label:<40} " + "  ".join(f"{count(pos, cat, m):>9}" for m in modes))
+        print(f"  {'  (e-posta güvencesi adres sordurdu)':<40} "
+              + "  ".join(f"{sum(1 for r in pos if r[m].get('email_guard')):>9}" for m in modes))
         if domain_source == "planner":
             wrong_domain = {m: sum(1 for r in pos if r[m].get("agent_domain")
                                    and r[m]["agent_domain"] != TOOL_DOMAINS.get(r["expected"])) for m in modes}
