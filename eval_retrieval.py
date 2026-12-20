@@ -12,7 +12,8 @@ Kullanım:
     python eval_retrieval.py --set heldout --with-reranker --only-llm
     python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
     python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
-    python eval_retrieval.py --scenarios --no-user-message  # ajan orijinal mesajı görmeden
+    python eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
+    python eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
     python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
 
 Etiketli seti büyüttükçe (hedef: 100-150 sorgu) sonuçlar güvenilir hale gelir.
@@ -674,6 +675,7 @@ async def _agent_decision(
     max_turns: int = 3,
     condition: str = "",
     user_message: str = "",
+    user_quotes: Optional[List[str]] = None,
 ) -> dict:
     """
     Ajanı verilen araçlarla çalıştırır ama DEĞİŞTİREN araçları ASLA yürütmez:
@@ -706,7 +708,8 @@ async def _agent_decision(
     llm = agent.llm.bind_tools(list(tools) + special)
     messages = [
         SystemMessage(content=agent._system_prompt([t.name for t in tools], False, bool(condition))),
-        HumanMessage(content=SpecializedAgent.build_user_payload(instruction, condition, user_message)),
+        HumanMessage(content=SpecializedAgent.build_user_payload(
+            instruction, condition, user_message, "", user_quotes)),
     ]
     allowed = {t.name for t in tools}
     try:
@@ -819,6 +822,12 @@ def _describe(d: dict) -> str:
 
 
 _OK_CATEGORIES = {"doğru araç", "bilgi istedi"}
+
+_USER_CONTEXT_LABELS = {
+    "quote": "planlayıcının alıntıları (bulunamazsa tüm mesaj)",
+    "full": "tüm mesaj",
+    "none": "yok (yalnızca planlayıcının talimatı; alıntı yönteminde talimatta değer olmadığı için alt sınır)",
+}
 
 # Sorulan alanın kontrolü: ajanın "bilgi istedi" kararı, NEEDS_INFO etiketindeki eksik
 # parametrelerden EN AZ BİRİNİ soruyorsa doğru sayılır. Başka bir şey soruyorsa (ör. banka
@@ -973,7 +982,7 @@ async def compare_selection(
     top_k: int,
     show_all: bool,
     domain_source: str = "planner",
-    pass_user_message: bool = True,
+    user_context: str = "quote",
 ) -> None:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1020,7 +1029,7 @@ async def compare_selection(
     retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
     agents = build_agent_registry()
     by_domain = {a.domain: a for a in agents.values()}
-    orch = AssistantOrchestrator(retriever=retriever, agents=agents)
+    orch = AssistantOrchestrator(retriever=retriever, agents=agents, user_context=user_context)
     modes = ("reranker", "agent")
 
     # Reranker LLM'i hata verip vektör adayına düştüyse bunu görebilmek için
@@ -1044,7 +1053,9 @@ async def compare_selection(
              else "Doğru alan verildiğinde (üst sınır)")
     rows = []
     print(f"\n### Seçim akışı karşılaştırması: {title} ({len(_ACTIVE)} sorgu, agent top_k={top_k}, "
-          f"ajan orijinal mesajı {'görüyor' if pass_user_message else 'görmüyor'})", flush=True)
+          f"ajanın gördüğü kullanıcı sözleri: "
+          f"{_USER_CONTEXT_LABELS[user_context] if domain_source == 'planner' else 'talimat sorgunun kendisi'})",
+          flush=True)
     if domain_source == "label":
         print("  Not: kapsam dışı sorguların doğru alanı yok; onlar planlayıcı yolundan geçer.", flush=True)
     else:
@@ -1059,7 +1070,8 @@ async def compare_selection(
         plan = await _plan_for_query(orch, q) if use_planner else None
         row["n_tasks"] = len(plan["tasks"]) if plan else 1
         row["plan_tasks"] = plan["tasks"] if plan else []
-        user_message = q if pass_user_message else ""
+        # Üst sınır modunda talimat sorgunun kendisidir; ayrıca mesaj eklenmez.
+        row["quote_fallback"] = []
 
         for mode in modes:
             retriever.selection_mode = mode
@@ -1117,8 +1129,13 @@ async def compare_selection(
                         # Hatalı alt istek araçsız ajana gönderilmez.
                         dd = _error_decision("araç arama hatası", err)
                     else:
+                        # Ajan kullanıcının sözlerini gerçek akıştaki gibi görür (alıntı / tüm mesaj / hiç).
+                        uctx = orch.user_context_for(t, q)
+                        if uctx.fallback_reason and mode == modes[0]:
+                            row["quote_fallback"].append(f"{t.task_id}: {uctx.fallback_reason}")
                         dd = await _agent_decision(agent, tools, t.task_instruction, per_query_timeout,
-                                                   condition=t.condition, user_message=user_message)
+                                                   condition=t.condition, user_message=uctx.full_message,
+                                                   user_quotes=uctx.quotes)
                         dd["bound"] = [x.name for x in tools]
                         dd["agent_domain"] = AGENT_DOMAINS.get(agent.agent_id)
                     decisions.append(dd)
@@ -1142,7 +1159,9 @@ async def compare_selection(
                 # ajanda mı olduğunu ayırmak için.
                 cond = f" | koşul: {t.condition}" if t.condition else ""
                 lines.append(f"         plan:     {t.agent_id} | {t.task_instruction!r} | "
-                             f"sorgular={t.search_queries}{cond}")
+                             f"alıntı={t.user_quotes} | sorgular={t.search_queries}{cond}")
+            for fb in row["quote_fallback"]:
+                lines.append(f"         alıntı kullanılamadı ({fb}); ajan tüm mesajı gördü")
             for mode in modes:
                 d = row[mode]
                 lines.append(f"         {mode + ':':<9} {'OK ' if d['ok'] else 'HATA'} {d['cat']:<24} "
@@ -1207,6 +1226,9 @@ async def compare_selection(
             print(f"  {label:<40} " + "  ".join(f"{count(pos, cat, m):>9}" for m in modes))
         print(f"  {'  (e-posta güvencesi adres sordurdu)':<40} "
               + "  ".join(f"{sum(1 for r in pos if r[m].get('email_guard')):>9}" for m in modes))
+        if domain_source == "planner" and user_context == "quote":
+            n_fb = sum(1 for r in rows if r.get("quote_fallback"))
+            print(f"  {'Alıntı kullanılamadı (ajan tüm mesajı gördü)':<40} {n_fb:>9}  (tüm sorgular)")
         if domain_source == "planner":
             wrong_domain = {m: sum(1 for r in pos if r[m].get("agent_domain")
                                    and r[m]["agent_domain"] != TOOL_DOMAINS.get(r["expected"])) for m in modes}
@@ -1526,7 +1548,7 @@ async def run_scenarios(
     repeat: int = 1,
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
-    pass_user_message: bool = True,
+    user_context: str = "quote",
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -1537,10 +1559,8 @@ async def run_scenarios(
     import time
     from assistant import AssistantOrchestrator
 
-    orchestrator = orchestrator or AssistantOrchestrator(pass_user_message=pass_user_message)
-    print(f"Ajan kullanıcının orijinal mesajını "
-          f"{'görüyor' if orchestrator.pass_user_message else 'görmüyor (yalnızca planlayıcının talimatı)'}.",
-          flush=True)
+    orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context)
+    print(f"Ajanın gördüğü kullanıcı sözleri: {_USER_CONTEXT_LABELS[orchestrator.user_context]}.", flush=True)
     scenarios = [sc for sc in SCENARIOS if _scenario_matches(sc["name"], name_filter)]
     if not scenarios:
         print(f"'{name_filter}' ile eşleşen senaryo yok.")
@@ -1636,9 +1656,12 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--domain-source", choices=["planner", "label"], default="planner",
                         help="--compare-selection: alan planlayıcıdan (gerçek akış, varsayılan) veya "
                              "etiketten (doğru alan verildiğinde, üst sınır)")
+    parser.add_argument("--user-context", choices=["quote", "full", "none"], default="quote",
+                        help="--scenarios ve --compare-selection: ajanın gördüğü kullanıcı sözleri. "
+                             "quote (varsayılan, gerçek akış): planlayıcının alıntıları; full: tüm mesaj "
+                             "(alıntı yönteminden önceki davranış); none: yalnızca planlayıcının talimatı")
     parser.add_argument("--no-user-message", action="store_true",
-                        help="--scenarios ve --compare-selection: ajan kullanıcının orijinal mesajını görmesin, "
-                             "yalnızca planlayıcının talimatını görsün")
+                        help="Eski ad: --user-context none ile aynı")
     parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
     parser.add_argument("--repeat", type=int, default=1,
                         help="--scenarios ile: her senaryoyu N kez çalıştır")
@@ -1652,6 +1675,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     global _ACTIVE
     _ACTIVE = LABELED + HELDOUT if args.set == "all" else DATASETS[args.set]
+    user_context = "none" if args.no_user_message else args.user_context
 
     unknown = {t for _, t in LABELED + HELDOUT if t and t not in ALL_TOOLS}
     if unknown:
@@ -1665,7 +1689,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.compare_selection:
         await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
                                 domain_source=args.domain_source,
-                                pass_user_message=not args.no_user_message)
+                                user_context=user_context)
         return 0
 
     if args.scenarios:
@@ -1673,7 +1697,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             repeat=max(1, args.repeat),
             name_filter=args.only,
             all_diagnostics=args.all_diagnostics,
-            pass_user_message=not args.no_user_message,
+            user_context=user_context,
         )
         return 0 if ok else 1
 
