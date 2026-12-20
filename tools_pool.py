@@ -396,7 +396,7 @@ def reset_vpn_password() -> str:
     return "VPN şifre sıfırlama bağlantısı e-postanıza gönderildi."
 
 @register_tool("it", ["Laptop veya klavye arızası için IT destek kaydı aç", "Donanım arıza bildirimi oluştur", "Bilgisayarım bozuldu"],
-               not_for="Yazıcı arızası open_printer_support_ticket, mobilya/elektrik/temizlik sorunu open_facility_maintenance_ticket ile bildirilir.")
+               not_for="Yazıcı arızası open_printer_support_ticket ile; aydınlatma, elektrik, mobilya ve temizlik sorunları open_facility_maintenance_ticket ile bildirilir.")
 def open_it_hardware_ticket(device: str, issue: str) -> str:
     """Bozuk laptop, monitör veya klavye gibi donanım arızaları için IT destek kaydı açar."""
     return f"{device} arızası için IT destek kaydı (#IT-4092) oluşturuldu."
