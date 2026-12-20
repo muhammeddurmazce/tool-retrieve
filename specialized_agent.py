@@ -494,6 +494,11 @@ ZORUNLU YÜRÜTME KURALLARI:
      çağırdığın bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
      question) çağır. "salı", "pazartesi" gibi gün adlarını en yakın gelecek gün olarak çöz;
      bunlar için soru sorma.
+   - DÖNEM (ay, yıl, tarih) yalnızca bilgi GETİREN (okuma) araçlarda istisnadır: kullanıcı
+     dönem belirtmediyse içinde bulunulan dönemi (bu ay, bu yıl, bugün) kullan ve son
+     cevabında hangi dönemi varsaydığını açıkça yaz. Kayıt oluşturan, gönderen veya
+     değiştiren (yazma) araçlarda eksik tarih/dönem dahil hiçbir olgusal değer varsayılmaz;
+     her zaman sor.
    - SERBEST METİNLER (e-posta gövdesi, ofis dışı yanıt mesajı, imza, açıklama/gerekçe):
      verilmediyse görevin amacına uygun, kısa ve profesyonel bir Türkçe metni kendin yaz ve
      işlemi yap. Bunun için soru sorma.

@@ -291,22 +291,16 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
 # Kurallar:
 #   - Göreli tarihler ("salı", "geçen ay", "yarın") eksik sayılmaz.
 #   - Serbest metinler (e-posta gövdesi, gerekçe, arıza açıklaması) eksik sayılmaz.
-#   - Dönem parametresi zorunlu olan okuma araçlarında (month, year, date_str, date)
-#     dönem hiç verilmemişse eksiktir; ajan sormalı, içinde bulunulan dönemi
-#     varsaymamalı ("aylık bordro sorgulamak istiyorum" -> month). "bu ay", "geçen yıl",
-#     "bugünkü" gibi göreli dönemler eksik sayılmaz. (Karar: 2026-12-20.)
+#   - Dönem politikası (karar: 2026-12-20, ajan kuralı 8 ile aynı):
+#     * OKUMA araçlarında dönem (month, year, date_str, date) verilmemişse eksik
+#       SAYILMAZ: ajan içinde bulunulan dönemi varsayar ve cevabında yazar
+#       ("aylık bordro sorgulamak istiyorum" -> bilgisi tam, beklenen get_monthly_payroll).
+#     * YAZMA araçlarında eksik tarih/dönem her zaman eksiktir; ajan sormalı.
+#     Okuma araçlarındaki dönem dışı eksikler (arama metni, sipariş no, güzergâh)
+#     eksik sayılmaya devam eder.
 #   - E-posta alanları için kişi adı yetmez; adres yoksa eksiktir (kod da adı
 #     reddeder: specialized_agent.invalid_email_arg).
 NEEDS_INFO_DEV: Dict[str, str] = {
-    # --- Dönem verilmemiş okuma sorguları (dönem parametresi zorunlu) ---
-    "aylık bordro sorgulamak istiyorum": "month",
-    "maaş bordrosu görüntülemek istiyorum": "month",
-    "ekipte kimin ne zaman izinli olduğunu görmek istiyorum": "month",
-    "vardiya çizelgesi sorgulamak istiyorum": "month",
-    "yıl sonu performans notum": "year",
-    "yıllık gelir vergisi belgesi": "year",
-    "kurumsal kart ekstresi": "month",
-    "muhasebe döviz kuru": "date_str",
     # İK
     "yıllık izin talebi oluşturmak istiyorum": "start_date, end_date",
     "aralık sonunda bir hafta izne çıkmak istiyorum": "start_date, end_date",

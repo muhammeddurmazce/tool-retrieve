@@ -771,6 +771,8 @@ Kurallar:
   sonunda "Kullanıcıya sorulacak" sorularını açıkça sor (birden fazlaysa madde madde). Soruda
   istenmeyen ek bilgi isteme. Bu nedenle bekleyen bağlı işlemleri, bilgi gelince yapılacak diye belirt.
 - "UYGUN ARAÇ YOK" ve "BAŞARISIZ" işlemleri yapılamadı olarak açıkça bildir.
+- Kullanıcı dönem belirtmediği için bir dönem varsayılarak getirilen bilgilerde (ajan notunda
+  yazar) hangi dönemin getirildiğini kullanıcıya açıkça söyle.
 - Kullanıcının mesajında olup hiçbir rapora karşılık gelmeyen bir istek varsa (kapsam dışı olduğu
   için hiç planlanmamıştır), bunu yapamadığını kısaca ve açıkça söyle; yapılmış gibi anlatma.
 - İç sistem terimlerinden ("task_1", "domain", "RAG", "ajan", hata kodları) bahsetme.
