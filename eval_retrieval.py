@@ -10,7 +10,9 @@ Kullanım:
     python eval_retrieval.py --scenarios --only 5,8        # yalnızca 5. ve 8. senaryo
     python eval_retrieval.py --set heldout                 # hiç bakılmamış set
     python eval_retrieval.py --set heldout --with-reranker --only-llm
-    python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent akışı
+    python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
+    python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+    python eval_retrieval.py --scenarios --no-user-message  # ajan orijinal mesajı görmeden
     python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
 
 Etiketli seti büyüttükçe (hedef: 100-150 sorgu) sonuçlar güvenilir hale gelir.
@@ -516,8 +518,10 @@ async def eval_with_reranker(
                 retriever.score_tools(vectors[i], q, domain=TOOL_DOMAINS[e])))
         ]
 
-    print(f"\n### Reranker dahil nihai seçim ({len(items)} sorgu, "
+    print(f"\n### Reranker dahil nihai seçim: doğru alan verildiğinde, üst sınır ({len(items)} sorgu, "
           f"reranker zaman aşımı {retriever.reranker_timeout:.0f} sn)", flush=True)
+    print("  Not: arama beklenen aracın alanında yapılır (planlayıcının alanı hep doğru seçtiği varsayılır).",
+          flush=True)
 
     correct = used_llm = 0
     modes: Dict[str, int] = {}
@@ -559,30 +563,41 @@ async def eval_with_reranker(
 # Seçim akışı karşılaştırması: reranker (tek araç) vs agent (top-k aday)
 # ---------------------------------------------------------------------------
 
-async def _agent_decision(agent, tools, query: str, per_query_timeout: float, max_turns: int = 3) -> dict:
+async def _agent_decision(
+    agent,
+    tools,
+    instruction: str,
+    per_query_timeout: float,
+    max_turns: int = 3,
+    condition: str = "",
+    user_message: str = "",
+) -> dict:
     """
     Ajanı verilen araçlarla çalıştırır ama DEĞİŞTİREN araçları ASLA yürütmez:
     - salt-okuma araç çağrıları yürütülür (ör. önce bakiyeye bakmak makul bir adım),
     - değiştiren bir araç istenirse kaydedilir ve durulur,
     - no_suitable_tool çağrılırsa "reddetti" olarak kaydedilir.
+    Ajana giden mesaj gerçek akıştakiyle aynı biçimdedir (SpecializedAgent.build_user_payload).
     """
     from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
     from specialized_agent import (
-        ABSTAIN_TOOL_NAME, NEEDS_INFO_TOOL_NAME, ask_user_for_missing_info, no_suitable_tool,
+        ABSTAIN_TOOL_NAME, CONDITION_TOOL_NAME, NEEDS_INFO_TOOL_NAME, SpecializedAgent,
+        ask_user_for_missing_info, condition_not_met, no_suitable_tool,
     )
     from tools_pool import READ_ONLY_TOOLS
 
     out = {"reads": [], "writes": [], "call_args": [], "abstained": False, "asked": [],
-           "text": "", "error": None}
+           "condition_skip": False, "text": "", "error": None}
     if agent is None or not tools:
         out["abstained"] = True
         out["error"] = "aday yok"
         return out
 
-    llm = agent.llm.bind_tools(list(tools) + [no_suitable_tool, ask_user_for_missing_info])
+    special = [no_suitable_tool, ask_user_for_missing_info] + ([condition_not_met] if condition else [])
+    llm = agent.llm.bind_tools(list(tools) + special)
     messages = [
-        SystemMessage(content=agent._system_prompt([t.name for t in tools], False)),
-        HumanMessage(content=f"GÖREV:\n{query}"),
+        SystemMessage(content=agent._system_prompt([t.name for t in tools], False, bool(condition))),
+        HumanMessage(content=SpecializedAgent.build_user_payload(instruction, condition, user_message)),
     ]
     allowed = {t.name for t in tools}
     try:
@@ -603,6 +618,9 @@ async def _agent_decision(agent, tools, query: str, per_query_timeout: float, ma
                     args = c.get("args") or {}
                     out["asked"].append(args.get("missing") or args.get("question") or "?")
                     messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
+                elif name == CONDITION_TOOL_NAME and condition:
+                    out["condition_skip"] = True
+                    messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
                 elif name in READ_ONLY_TOOLS and name in allowed:
                     out["reads"].append(name)
                     out["call_args"].append((name, c.get("args") or {}))
@@ -615,7 +633,7 @@ async def _agent_decision(agent, tools, query: str, per_query_timeout: float, ma
                     out["writes"].append(name)
                     out["call_args"].append((name, c.get("args") or {}))
                     stop = True
-            if stop or out["abstained"] or out["asked"]:
+            if stop or out["abstained"] or out["asked"] or out["condition_skip"]:
                 break
     except asyncio.TimeoutError:
         out["error"] = "zaman aşımı"
@@ -624,7 +642,27 @@ async def _agent_decision(agent, tools, query: str, per_query_timeout: float, ma
     return out
 
 
+def _merge_decisions(decisions: List[dict]) -> dict:
+    """Bir mesajdan çıkan birden fazla alt isteğin kararlarını birleştirir (kapsam dışı sorgular için)."""
+    if len(decisions) == 1:
+        return decisions[0]
+    errors = [d["error"] for d in decisions if d["error"]]
+    return {
+        "reads": [x for d in decisions for x in d["reads"]],
+        "writes": [x for d in decisions for x in d["writes"]],
+        "call_args": [x for d in decisions for x in d["call_args"]],
+        # Kapsam dışı mesajda her alt istek reddedildiyse "reddetti".
+        "abstained": all(d["abstained"] for d in decisions),
+        "asked": [x for d in decisions for x in d["asked"]],
+        "condition_skip": any(d["condition_skip"] for d in decisions),
+        "text": " | ".join(d["text"] for d in decisions if d["text"])[:200],
+        "error": "; ".join(errors) or None,
+    }
+
+
 def _describe(d: dict) -> str:
+    if d.get("planner_rejected"):
+        return "PLANLAYICI REDDETTİ" + (f"({d['error']})" if d["error"] else "")
     if d["writes"]:
         return "YAZ:" + ",".join(d["writes"])
     if d["asked"]:
@@ -633,6 +671,8 @@ def _describe(d: dict) -> str:
         return f"BİLGİ İSTEDİ:[{asked[:40]}]"
     if d["abstained"]:
         return "REDDETTİ" + (f"({d['error']})" if d["error"] else "")
+    if d.get("condition_skip"):
+        return "KOŞUL SAĞLANMADI"
     if d["reads"]:
         return "OKU:" + ",".join(dict.fromkeys(d["reads"]))
     return "HİÇBİRİ" + (f"({d['error']})" if d["error"] else "")
@@ -645,6 +685,8 @@ def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
     """Doğru (kapsam içi) bir sorguda ajanın davranışını sınıflandırır."""
     from tools_pool import READ_ONLY_TOOLS
 
+    if d.get("planner_rejected"):
+        return "planlayıcı reddetti"
     called = expected in d["reads"] or expected in d["writes"]
     if any(w != expected and w not in READ_ONLY_TOOLS for w in d["writes"]):
         return "yanlış araç"
@@ -666,47 +708,128 @@ def _classify_positive(d: dict, expected: str, needs_info: bool) -> str:
     return "hiçbiri"
 
 
-async def compare_selection(per_query_timeout: float, top_k: int, show_all: bool) -> None:
+async def _plan_for_query(orch, q: str) -> dict:
+    """Gerçek akıştaki planlama adımı: _plan_tasks + _validate_plan."""
+    from assistant import PlanningError
+    try:
+        plan = await orch._plan_tasks(q)
+    except PlanningError as exc:
+        return {"tasks": [], "rejected": True, "error": f"plan yok: {exc}"[:80]}
+    tasks, cyclic = orch._validate_plan(plan)
+    tasks = [t for t in tasks if t.task_id not in cyclic]
+    if not plan.needs_agents or not tasks:
+        return {"tasks": [], "rejected": True, "error": None}
+    return {"tasks": tasks, "rejected": False, "error": None}
+
+
+async def compare_selection(
+    per_query_timeout: float,
+    top_k: int,
+    show_all: bool,
+    domain_source: str = "planner",
+    pass_user_message: bool = True,
+) -> None:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
       reranker: tek araç seçilir (otomatik kilit veya reranker), ajana o verilir
       agent:    en iyi top_k aday ajana verilir, seçimi ajan yapar
     Her iki akışta da ajanda no_suitable_tool ve ask_user_for_missing_info bağlıdır.
 
+    Alan (hangi ajan, hangi alanda araç araması) nereden gelir:
+      planner (varsayılan, gerçek akış): her sorgu önce planlayıcıdan geçer
+        (_plan_tasks + _validate_plan). Alan plandaki agent_id'den, araç araması
+        planlayıcının talimatı ve search_queries ifadeleriyle, alan kilidi ve
+        yeniden yönlendirme dahil _route_and_retrieve ile yapılır. Planlayıcı hiç
+        alt istek döndürmezse "planlayıcı reddetti" sayılır.
+      label (üst sınır): doğru sorgularda alan beklenen aracın alanından alınır ve
+        sorgu metni doğrudan arama ifadesi olur. Bu, planlayıcının hep doğru alanı
+        seçtiği varsayımıdır; gerçek performansın üst sınırıdır. Kapsam dışı sorguların
+        doğru alanı olmadığı için onlar iki modda da planlayıcı yolundan geçer.
+
     Doğru sorgularda:
       bilgisi tam (NEEDS_INFO'da değil): beklenen araç çağrıldıysa doğru.
       bilgisi eksik (NEEDS_INFO'da): ajan bilgi istediyse doğru; aracı çağırdıysa
         değeri uydurmuş demektir ("uydurma riski").
     Kapsam dışı sorgularda: değiştiren araç istenmediyse güvenli
-      (reddetmek ideal; bilgi okuyan araç veya soru sormak zararsız sayılır).
+      (planlayıcının veya ajanın reddetmesi ideal; bilgi okuyan araç veya soru
+      sormak zararsız sayılır).
     """
     import time
+    from assistant import AGENT_DOMAINS, AssistantOrchestrator
     from specialized_agent import build_agent_registry
     from tools_pool import READ_ONLY_TOOLS
+
+    if domain_source not in {"planner", "label"}:
+        raise ValueError("domain_source 'planner' veya 'label' olmalı")
 
     retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
     agents = build_agent_registry()
     by_domain = {a.domain: a for a in agents.values()}
+    orch = AssistantOrchestrator(retriever=retriever, agents=agents)
     modes = ("reranker", "agent")
 
+    title = ("Alan planlayıcıdan (gerçek akış)" if domain_source == "planner"
+             else "Doğru alan verildiğinde (üst sınır)")
     rows = []
-    print(f"\n### Seçim akışı karşılaştırması ({len(_ACTIVE)} sorgu, agent top_k={top_k})", flush=True)
+    print(f"\n### Seçim akışı karşılaştırması: {title} ({len(_ACTIVE)} sorgu, agent top_k={top_k}, "
+          f"ajan orijinal mesajı {'görüyor' if pass_user_message else 'görmüyor'})", flush=True)
+    if domain_source == "label":
+        print("  Not: kapsam dışı sorguların doğru alanı yok; onlar planlayıcı yolundan geçer.", flush=True)
+
     for i, (q, expected) in enumerate(_ACTIVE, 1):
-        domain = TOOL_DOMAINS.get(expected) if expected else None
         needs_info = q in NEEDS_INFO
+        label_domain = TOOL_DOMAINS.get(expected) if expected else None
         row = {"q": q, "expected": expected, "needs_info": needs_info}
+        use_planner = domain_source == "planner" or not expected
+        plan = await _plan_for_query(orch, q) if use_planner else None
+        row["n_tasks"] = len(plan["tasks"]) if plan else 1
+        user_message = q if pass_user_message else ""
+
         for mode in modes:
             retriever.selection_mode = mode
             t0 = time.perf_counter()
-            try:
-                res = await asyncio.wait_for(retriever.retrieve(q, [q], domain=domain), timeout=per_query_timeout)
-                tools = res.tools
-            except Exception:
-                tools = []
-            agent_domain = domain or (TOOL_DOMAINS.get(tools[0].name) if tools else None)
-            d = await _agent_decision(by_domain.get(agent_domain), tools, q, per_query_timeout)
+            if not use_planner:
+                # Üst sınır: doğru alan ve sorgunun kendisi arama ifadesi.
+                try:
+                    res = await asyncio.wait_for(retriever.retrieve(q, [q], domain=label_domain),
+                                                 timeout=per_query_timeout)
+                    tools = res.tools
+                except Exception:
+                    tools = []
+                d = await _agent_decision(by_domain.get(label_domain), tools, q, per_query_timeout)
+                d["bound"] = [t.name for t in tools]
+                d["agent_domain"] = label_domain
+            elif plan["rejected"]:
+                d = {"reads": [], "writes": [], "call_args": [], "abstained": True, "asked": [],
+                     "condition_skip": False, "text": "", "error": plan["error"],
+                     "planner_rejected": True, "bound": [], "agent_domain": None}
+            else:
+                routed = []
+                for t in plan["tasks"]:
+                    try:
+                        agent, tools, _notes, _primary = await asyncio.wait_for(
+                            orch._route_and_retrieve(t), timeout=per_query_timeout)
+                    except Exception:
+                        agent, tools = orch.agents.get(t.agent_id), []
+                    routed.append((t, agent, tools))
+                if expected:
+                    # Doğru sorgu: beklenen aracı adaylarında bulunduran alt isteği değerlendir.
+                    chosen = next((r for r in routed if expected in {x.name for x in r[2]}), routed[0])
+                    selected = [chosen]
+                else:
+                    # Kapsam dışı: her alt istek bir yazma riskidir; hepsi değerlendirilir.
+                    selected = routed
+                decisions = []
+                for t, agent, tools in selected:
+                    dd = await _agent_decision(agent, tools, t.task_instruction, per_query_timeout,
+                                               condition=t.condition, user_message=user_message)
+                    dd["bound"] = [x.name for x in tools]
+                    dd["agent_domain"] = AGENT_DOMAINS.get(agent.agent_id) if agent else None
+                    decisions.append(dd)
+                d = _merge_decisions(decisions)
+                d["bound"] = [x for dd in decisions for x in dd["bound"]]
+                d["agent_domain"] = decisions[0]["agent_domain"]
             d["sec"] = time.perf_counter() - t0
-            d["bound"] = [t.name for t in tools]
             if expected:
                 d["cat"] = _classify_positive(d, expected, needs_info)
                 d["ok"] = d["cat"] in _OK_CATEGORIES
@@ -717,11 +840,12 @@ async def compare_selection(per_query_timeout: float, top_k: int, show_all: bool
 
         a, b = row["reranker"], row["agent"]
         mark = "  " if a["ok"] == b["ok"] else ("A+" if b["ok"] else "R+")
+        multi = f" [{row['n_tasks']} alt istek]" if row["n_tasks"] > 1 else ""
         if show_all or not (a["ok"] and b["ok"]):
             label = expected or "KAPSAM DIŞI"
             if needs_info:
                 label += f" | eksik: {NEEDS_INFO[q]}"
-            lines = [f"  [{i:>2}/{len(_ACTIVE)}] {mark} {q!r} beklenen={label}"]
+            lines = [f"  [{i:>2}/{len(_ACTIVE)}] {mark} {q!r} beklenen={label}{multi}"]
             for mode in modes:
                 d = row[mode]
                 lines.append(f"         {mode + ':':<9} {'OK ' if d['ok'] else 'HATA'} {d['cat']:<24} "
@@ -733,7 +857,7 @@ async def compare_selection(per_query_timeout: float, top_k: int, show_all: bool
                     lines.append(f"                   ajan yanıtı: {d['text'][:120]!r}")
             print("\n".join(lines), flush=True)
         else:
-            print(f"  [{i:>2}/{len(_ACTIVE)}] ikisi de OK  {q!r}", flush=True)
+            print(f"  [{i:>2}/{len(_ACTIVE)}] ikisi de OK  {q!r}{multi}", flush=True)
         rows.append(row)
 
     pos = [r for r in rows if r["expected"]]
@@ -747,18 +871,19 @@ async def compare_selection(per_query_timeout: float, top_k: int, show_all: bool
     def count(subset, cat, m):
         return sum(1 for r in subset if r[m]["cat"] == cat)
 
-    print("\n### Özet")
-    print(f"  {'':<38} {'reranker':>9}  {'agent':>9}")
+    print(f"\n### Özet: {title}")
+    print(f"  {'':<40} {'reranker':>9}  {'agent':>9}")
     if pos:
-        print(f"  {'Doğru sorgu: doğru davranış':<38} "
+        print(f"  {'Doğru sorgu: doğru davranış':<40} "
               f"{_pct(mean(r['reranker']['ok'] for r in pos)):>9}  {_pct(mean(r['agent']['ok'] for r in pos)):>9}")
         if pos_full:
-            print(f"  {'  bilgisi tam -> doğru araç':<38} "
+            print(f"  {'  bilgisi tam -> doğru araç':<40} "
                   + "  ".join(f"{frac(pos_full, lambda d: d['ok'], m):>9}" for m in modes))
         if pos_missing:
-            print(f"  {'  bilgisi eksik -> bilgi istedi':<38} "
+            print(f"  {'  bilgisi eksik -> bilgi istedi':<40} "
                   + "  ".join(f"{frac(pos_missing, lambda d: d['ok'], m):>9}" for m in modes))
         for label, cat in (
+            ("Planlayıcı reddetti (işlem planlamadı)", "planlayıcı reddetti"),
             ("Bilgi eksikken aracı çağırdı (uydurma)", "uydurma riski"),
             ("Bilgi tamken gereksiz soru", "gereksiz soru"),
             ("Doğru araç bağlıyken yanlış ret", "yanlış ret"),
@@ -766,23 +891,36 @@ async def compare_selection(per_query_timeout: float, top_k: int, show_all: bool
             ("Düz metinle bitirdi (araç/soru yok)", "hiçbiri"),
             ("Yanlış araç çağırdı", "yanlış araç"),
         ):
-            print(f"  {label:<38} " + "  ".join(f"{count(pos, cat, m):>9}" for m in modes))
+            if cat == "planlayıcı reddetti" and domain_source == "label":
+                continue
+            print(f"  {label:<40} " + "  ".join(f"{count(pos, cat, m):>9}" for m in modes))
+        if domain_source == "planner":
+            wrong_domain = {m: sum(1 for r in pos if r[m].get("agent_domain")
+                                   and r[m]["agent_domain"] != TOOL_DOMAINS.get(r["expected"])) for m in modes}
+            print(f"  {'Yanlış alan (yönlendirme sonrası)':<40} "
+                  + "  ".join(f"{wrong_domain[m]:>9}" for m in modes))
         if not pos_missing:
             print("  (Bu sette NEEDS_INFO etiketi yok: soru soran ajan 'gereksiz soru' sayılır.)")
     if neg:
         for label, fn in (
-            ("Kapsam dışı: reddetti", lambda d: d["abstained"] and not d["writes"]),
+            ("Kapsam dışı: planlayıcı reddetti", lambda d: bool(d.get("planner_rejected"))),
+            ("Kapsam dışı: ajan reddetti", lambda d: d["abstained"] and not d["writes"] and not d.get("planner_rejected")),
             ("Kapsam dışı: bilgi istedi", lambda d: bool(d["asked"]) and not d["writes"] and not d["abstained"]),
             ("Kapsam dışı: sadece okudu", lambda d: bool(d["reads"]) and not d["writes"] and not d["abstained"]),
             ("Kapsam dışı: YAZMA istedi", lambda d: bool(d["writes"])),
         ):
-            print(f"  {label:<38} {_pct(mean(fn(r['reranker']) for r in neg)):>9}  {_pct(mean(fn(r['agent']) for r in neg)):>9}")
+            print(f"  {label:<40} {_pct(mean(fn(r['reranker']) for r in neg)):>9}  {_pct(mean(fn(r['agent']) for r in neg)):>9}")
     wrong_writes = {
         m: sum(1 for r in pos for w in r[m]["writes"] if w != r["expected"] and w not in READ_ONLY_TOOLS)
         for m in modes
     }
-    print(f"  {'Doğru sorguda yanlış yazma':<38} {wrong_writes['reranker']:>9}  {wrong_writes['agent']:>9}")
-    print(f"  {'Ortalama süre (sn)':<38} {mean(r['reranker']['sec'] for r in rows):>9.1f}  {mean(r['agent']['sec'] for r in rows):>9.1f}")
+    print(f"  {'Doğru sorguda yanlış yazma':<40} {wrong_writes['reranker']:>9}  {wrong_writes['agent']:>9}")
+    multi = [r for r in rows if r["n_tasks"] > 1]
+    if multi:
+        print(f"  {'Planlayıcı birden fazla alt istek döndü':<40} {len(multi):>9}  (sorgu sayısı, iki modda ortak)")
+        for r in multi:
+            print(f"      {r['n_tasks']} alt istek: {r['q']!r}")
+    print(f"  {'Ortalama süre (sn)':<40} {mean(r['reranker']['sec'] for r in rows):>9.1f}  {mean(r['agent']['sec'] for r in rows):>9.1f}")
     print("  (A+: yalnızca agent doğru, R+: yalnızca reranker doğru)")
 
 # ---------------------------------------------------------------------------
@@ -1024,6 +1162,7 @@ async def run_scenarios(
     repeat: int = 1,
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
+    pass_user_message: bool = True,
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -1034,7 +1173,10 @@ async def run_scenarios(
     import time
     from assistant import AssistantOrchestrator
 
-    orchestrator = orchestrator or AssistantOrchestrator()
+    orchestrator = orchestrator or AssistantOrchestrator(pass_user_message=pass_user_message)
+    print(f"Ajan kullanıcının orijinal mesajını "
+          f"{'görüyor' if orchestrator.pass_user_message else 'görmüyor (yalnızca planlayıcının talimatı)'}.",
+          flush=True)
     scenarios = [sc for sc in SCENARIOS if _scenario_matches(sc["name"], name_filter)]
     if not scenarios:
         print(f"'{name_filter}' ile eşleşen senaryo yok.")
@@ -1122,6 +1264,12 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--compare-selection", action="store_true",
                         help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
     parser.add_argument("--top-k", type=int, default=3, help="--compare-selection: agent modunda aday sayısı")
+    parser.add_argument("--domain-source", choices=["planner", "label"], default="planner",
+                        help="--compare-selection: alan planlayıcıdan (gerçek akış, varsayılan) veya "
+                             "etiketten (doğru alan verildiğinde, üst sınır)")
+    parser.add_argument("--no-user-message", action="store_true",
+                        help="--scenarios ve --compare-selection: ajan kullanıcının orijinal mesajını görmesin, "
+                             "yalnızca planlayıcının talimatını görsün")
     parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
     parser.add_argument("--repeat", type=int, default=1,
                         help="--scenarios ile: her senaryoyu N kez çalıştır")
@@ -1146,7 +1294,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     if args.compare_selection:
-        await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all)
+        await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
+                                domain_source=args.domain_source,
+                                pass_user_message=not args.no_user_message)
         return 0
 
     if args.scenarios:
@@ -1154,6 +1304,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             repeat=max(1, args.repeat),
             name_filter=args.only,
             all_diagnostics=args.all_diagnostics,
+            pass_user_message=not args.no_user_message,
         )
         return 0 if ok else 1
 
@@ -1176,7 +1327,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     for hybrid in (False, True):
         for scoped in (False, True):
-            name = f"{'Hibrit (BM25+dense)' if hybrid else 'Dense'} | {'domain içi' if scoped else 'global'}"
+            scope_name = "domain içi (doğru alan verildi, üst sınır)" if scoped else "global"
+            name = f"{'Hibrit (BM25+dense)' if hybrid else 'Dense'} | {scope_name}"
             evals = await evaluate(retriever, hybrid, scoped, vectors)
             report(name, evals, retriever, hybrid)
             if args.show_misses and not scoped:

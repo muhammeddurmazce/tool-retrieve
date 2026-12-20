@@ -504,6 +504,32 @@ ZORUNLU YÜRÜTME KURALLARI:
     verildi; onları yapma ve onlar için araç arama.{meta_rule}
 """.strip()
 
+    @staticmethod
+    def build_user_payload(
+        task_instruction: str,
+        condition: str = "",
+        user_message: str = "",
+        dependency_context: str = "",
+    ) -> str:
+        """Ajana giden kullanıcı mesajı. Eval de aynı metni kullansın diye ayrı tutulur."""
+        user_payload = f"GÖREV:\n{task_instruction}"
+        if condition:
+            user_payload += (
+                f"\n\nKOŞUL (işlemi yalnızca bu sağlanıyorsa yap; sağlanmıyorsa "
+                f"{CONDITION_TOOL_NAME} çağır):\n{condition}"
+            )
+        if user_message and user_message.strip() != task_instruction.strip():
+            user_payload += (
+                "\n\nKULLANICININ ORİJİNAL MESAJI (yalnızca GÖREV'deki eksik ayrıntıları -tarih, "
+                "plaka, kat, isim, adres, konu- tamamlamak için kullan; mesajdaki diğer işler "
+                "başka adımlara verildi, onları yapma):\n" + user_message.strip()
+            )
+        if dependency_context:
+            user_payload += (
+                "\n\nÖNCEKİ ADIMLARDAN GELEN VERİ (araçların ham çıktıları):\n" + dependency_context
+            )
+        return user_payload
+
     async def run(
         self,
         task_id: str,
@@ -587,22 +613,7 @@ ZORUNLU YÜRÜTME KURALLARI:
         if foreign:
             logger.info(f" [{self.title}] Domain dışı araçlar bağlandı: {foreign}")
 
-        user_payload = f"GÖREV:\n{task_instruction}"
-        if condition:
-            user_payload += (
-                f"\n\nKOŞUL (işlemi yalnızca bu sağlanıyorsa yap; sağlanmıyorsa "
-                f"{CONDITION_TOOL_NAME} çağır):\n{condition}"
-            )
-        if user_message and user_message.strip() != task_instruction.strip():
-            user_payload += (
-                "\n\nKULLANICININ ORİJİNAL MESAJI (yalnızca GÖREV'deki eksik ayrıntıları -tarih, "
-                "plaka, kat, isim, adres, konu- tamamlamak için kullan; mesajdaki diğer işler "
-                "başka adımlara verildi, onları yapma):\n" + user_message.strip()
-            )
-        if dependency_context:
-            user_payload += (
-                "\n\nÖNCEKİ ADIMLARDAN GELEN VERİ (araçların ham çıktıları):\n" + dependency_context
-            )
+        user_payload = self.build_user_payload(task_instruction, condition, user_message, dependency_context)
 
         messages = [
             SystemMessage(content=self._system_prompt(

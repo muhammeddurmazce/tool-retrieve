@@ -143,6 +143,7 @@ class AssistantOrchestrator:
         planner_retries: int = 2,
         planner_mode: str = "text",
         llm_timeout: float = 60.0,
+        pass_user_message: bool = True,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -160,6 +161,10 @@ class AssistantOrchestrator:
         self.llm_timeout = llm_timeout
         self.approval_callback = approval_callback
         self.planner_retries = planner_retries
+        # True: ajan, alt isteğin talimatına ek olarak kullanıcının orijinal mesajını da
+        # görür (eksik ayrıntıları tamamlamak için). False: yalnızca planlayıcının
+        # talimatını görür; planlayıcının eksik talimat hataları böylece ölçümde görünür.
+        self.pass_user_message = pass_user_message
         # Yerel model tek GPU'da çalışıyorsa eşzamanlı çağrılar sıraya girer;
         # sınırlamak gecikmeyi öngörülebilir kılar.
         self._agent_semaphore = asyncio.Semaphore(max_parallel_agents)
@@ -508,7 +513,7 @@ Planlama Kuralları:
                 retriever=self.retriever,
                 dependency_context=dependency_context,
                 approval_callback=self.approval_callback,
-                user_message=user_query,
+                user_message=user_query if self.pass_user_message else "",
                 condition=task.condition,
             )
             result = await agent.run(tools=tools, notes=notes, primary_tools=primary, **run_kwargs)

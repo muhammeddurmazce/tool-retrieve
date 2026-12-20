@@ -48,6 +48,10 @@ python eval_planner.py --set dev --repeat 3
 python eval_planner.py --set heldout --repeat 3
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
+python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+python eval_retrieval.py --scenarios --no-user-message              # ajan orijinal mesajı görmeden
 ```
+
+`--compare-selection` varsayılan olarak alanı planlayıcıdan alır (gerçek akış). `--domain-source label` alanı etiketten alır; bu, planlayıcının hep doğru alanı seçtiği varsayımıyla ölçülen üst sınırdır.
 
 **Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı).
