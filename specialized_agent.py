@@ -52,31 +52,72 @@ def now_local() -> datetime:
 
 ApprovalCallback = Callable[[str, Dict[str, Any]], Awaitable[bool]]
 
+# E-posta adresi beklenen argümanlar. Model bazen kişi adını adres yerine
+# yazıyor ("Mehmet ULAŞ"); adres tahmin edilemeyeceği için böyle bir çağrı
+# çalıştırılmaz, kullanıcıya adres sorulur.
+EMAIL_ARG_NAMES = {"recipient", "sender_email", "member_email", "cc", "bcc"}
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def invalid_email_arg(tool_args: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """E-posta alanlarından geçersiz olan ilkini (alan, değer) olarak döndürür."""
+    for name, value in tool_args.items():
+        if name not in EMAIL_ARG_NAMES or value in (None, "") and name in {"cc", "bcc"}:
+            continue
+        parts = [x.strip() for x in re.split(r"[,;]", str(value or "")) if x.strip()]
+        bad = [x for x in parts if not _EMAIL_RE.match(x)]
+        if not parts or bad:
+            return name, (bad[0] if bad else "")
+    return None
+
 
 # ---------------------------------------------------------------------------
-# Meta araç: bağlı araçlar yetmezse ajan ek araç arayabilir.
-# Gövdesi çalıştırılmaz; çağrı SpecializedAgent tarafından yakalanır.
+# Özel araçlar: gövdeleri çalıştırılmaz; çağrılar SpecializedAgent tarafından
+# yakalanır ve alt isteğin sonucunu belirler.
 # ---------------------------------------------------------------------------
 
 META_TOOL_NAME = "search_additional_tools"
-
-
 ABSTAIN_TOOL_NAME = "no_suitable_tool"
+NEEDS_INFO_TOOL_NAME = "ask_user_for_missing_info"
+CONDITION_TOOL_NAME = "condition_not_met"
 
 
 @tool
-def no_suitable_tool(step: str, reason: str) -> str:
-    """Görevin bir adımını gerçekten yapan bir araç bağlı değilse bunu çağır: 'step' yapılamayan adımı, 'reason' neden uygun araç olmadığını kısaca anlatır. Benzer görünen ama farklı iş yapan bir aracı çağırmak yerine bunu kullan. Koşulun sağlanmaması (ör. bakiye yetersiz) veya kullanıcının eksik bilgi vermesi bu aracın kullanım sebebi DEĞİLDİR."""
+def no_suitable_tool(reason: str) -> str:
+    """Görevi gerçekten yapan bir araç bağlı değilse bunu çağır; 'reason' neden uygun araç olmadığını kısaca anlatır. Benzer görünen ama farklı iş yapan bir aracı çağırmak yerine bunu kullan. Uygun araç bağlıysa ama bir parametre (tarih, alıcı, tutar, oda adı vb.) eksikse bunu DEĞİL ask_user_for_missing_info aracını çağır. Görevdeki koşulun sağlanmaması da bu aracın kullanım sebebi değildir."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
-SPECIAL_TOOL_NAMES = {META_TOOL_NAME, ABSTAIN_TOOL_NAME}
+@tool
+def ask_user_for_missing_info(missing: List[str], question: str) -> str:
+    """İşi yapan araç bağlı ama çağırmak için gereken OLGUSAL bir değer (tarih, saat, alıcı, e-posta adresi veya kimliği, plaka, tutar, IBAN, oda adı, konum, kullanıcı adı, kayıt numarası vb.) görevde, kullanıcının mesajında veya önceki adımların verisinde yoksa bunu çağır. 'missing' eksik değerlerin kısa adlarıdır (ör. ["tarih", "oda adı"]); 'question' Asistan'ın kullanıcıya soracağı tek, kısa ve net Türkçe sorudur. Değeri tahmin edip aracı çağırmak yerine bunu kullan. Serbest metinler (e-posta gövdesi, ofis dışı mesajı, açıklama, gerekçe) için ÇAĞIRMA; onları kendin yaz. 'yarın', 'salı', 'bu ay' gibi çözebildiğin göreli tarihler için de çağırma."""
+    raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
+
+
+@tool
+def condition_not_met(reason: str) -> str:
+    """Görevdeki KOŞUL sağlanmıyorsa (ör. kalan izin istenen gün sayısından az) işlemi YAPMADAN bunu çağır. 'reason' koşulun neden sağlanmadığını verilerle kısaca anlatır (ör. "Kalan izin 12 gün, istenen 20 iş günü")."""
+    raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
 @tool
 def search_additional_tools(need: str) -> str:
-    """Sana bağlanan araçlardan hiçbiri görevin bir adımını karşılamıyorsa, o adımı kısa bir kurumsal ifadeyle tarif ederek (ör. 'otopark yeri rezervasyonu') uygun aracı arar ve bağlar. Bulunan araçları bir sonraki turda çağırabilirsin."""
+    """Sana bağlanan araçlardan hiçbiri görevi karşılamıyorsa, işi kısa bir kurumsal ifadeyle tarif ederek (ör. 'otopark yeri rezervasyonu') kendi alanında uygun aracı arar ve bağlar. Bulunan araçları bir sonraki turda çağırabilirsin."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
+
+
+SPECIAL_TOOL_NAMES = {META_TOOL_NAME, ABSTAIN_TOOL_NAME, NEEDS_INFO_TOOL_NAME, CONDITION_TOOL_NAME}
+# Bu araçlardan biri çağrıldığında ajanın işi biter (ek tur gerekmez).
+TERMINAL_SPECIAL_STATUSES = {"abstain", "needs_info", "condition_not_met"}
+
+
+def _as_text_list(value: Any) -> List[str]:
+    """Modelin 'missing' alanını liste ya da virgüllü metin olarak gönderebilmesine tolerans."""
+    if isinstance(value, (list, tuple)):
+        items = value
+    else:
+        items = re.split(r"[,;\n]", str(value or ""))
+    return [str(v).strip() for v in items if str(v).strip()]
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +130,7 @@ def clean_thinking(content: Any) -> str:
 
     - Tam <think>...</think> blokları
     - Açılış etiketi olmadan gelen "...</think>" (Qwen3 sohbet şablonu
-      <think> etiketini prompta koyduğunda çıktı böyle gelir)
+<think> etiketini prompta koyduğunda çıktı böyle gelir)
     - Kapanmamış "<think>..." (çıktı kesildiyse)
     """
     if content is None:
@@ -139,7 +180,8 @@ class ToolExecutionRecord:
     """Tek bir tool çağrısının yürütme kaydı."""
 
     tool_name: str
-    status: str                     # ok | error | rejected | deferred | denied | meta | abstain
+    # ok | error | rejected | deferred | denied | meta | abstain | needs_info | condition_not_met
+    status: str
     args: Dict[str, Any] = field(default_factory=dict)
     output: str = ""
     error: Optional[str] = None
@@ -156,7 +198,11 @@ class ToolExecutionRecord:
 
 @dataclass
 class AgentExecutionResult:
-    """Özelleşmiş ajanın orchestrator'a döndürdüğü standart sonuç."""
+    """
+    Özelleşmiş ajanın tek bir alt istek için orchestrator'a döndürdüğü sonuç.
+    Bir ajan çağrısı = bir alt istek; bu yüzden sonucun durumu doğrudan o
+    isteğin durumudur.
+    """
 
     task_id: str
     agent_id: str
@@ -170,7 +216,13 @@ class AgentExecutionResult:
     successful_tools: List[str] = field(default_factory=list)
     failed_tools: List[str] = field(default_factory=list)
     deferred_tools: List[str] = field(default_factory=list)
-    abstentions: List[str] = field(default_factory=list)   # "adım: neden" (no_suitable_tool)
+    abstentions: List[str] = field(default_factory=list)   # no_suitable_tool nedenleri
+    # Kullanıcıya sorulacak sorular (ask_user_for_missing_info). Her öğe:
+    # {"missing": [...], "question": "..."}
+    missing_info: List[Dict[str, Any]] = field(default_factory=list)
+    # Alt isteğin koşulu (varsa) ve sağlanmadıysa nedeni (condition_not_met).
+    condition: str = ""
+    condition_not_met: Optional[str] = None
     selected_tool_domains: List[str] = field(default_factory=list)
     execution_records: List[ToolExecutionRecord] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
@@ -189,6 +241,10 @@ class AgentExecutionResult:
             for r in self.execution_records
             if r.success
         ]
+
+    @property
+    def needs_user_input(self) -> bool:
+        return bool(self.missing_info)
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +317,25 @@ class SpecializedAgent:
         tool_fn = ALL_TOOLS.get(tool_name)
         if tool_fn is None:
             return _fail("error", f"'{tool_name}' aracı ALL_TOOLS kaydında bulunamadı.")
+
+        bad_email = invalid_email_arg(tool_args)
+        if bad_email:
+            # Adres uydurulamaz: çağrı çalıştırılmaz, kullanıcıya sorulur
+            # (ask_user_for_missing_info ile aynı sonuç, ek LLM turu olmadan).
+            field_name, value = bad_email
+            question = (f"{value} kişisinin e-posta adresi nedir?" if value
+                        else "Gönderilecek e-posta adresi nedir?")
+            missing = [f"{value} e-posta adresi" if value else "e-posta adresi"]
+            logger.info(f" <- [{self.title} | Bilgi gerekli] '{field_name}' geçerli bir e-posta adresi "
+                        f"değil ({value!r}); çağrı çalıştırılmadı. Soru: {question}")
+            return (
+                ToolMessage(content=f"'{field_name}' geçerli bir e-posta adresi değil; işlem yapılmadı, "
+                                    "adres kullanıcıya sorulacak.", tool_call_id=tool_call_id),
+                ToolExecutionRecord(
+                    tool_name=NEEDS_INFO_TOOL_NAME, status="needs_info",
+                    args={"missing": missing, "question": question}, output=question,
+                ),
+            )
 
         if approval_callback and not self._is_read_only_tool(tool_name):
             try:
@@ -361,16 +436,28 @@ class SpecializedAgent:
 
     # ------------------------------------------------------------------- run
 
-    def _system_prompt(self, bound_tool_names: List[str], tool_search_enabled: bool) -> str:
+    def _system_prompt(
+        self, bound_tool_names: List[str], tool_search_enabled: bool, has_condition: bool = False
+    ) -> str:
         now = now_local()
+        condition_rule = (
+            f"6. GÖREV bir KOŞUL içeriyor. Koşulu önceki adımların verisine (yoksa bağlı bir okuma\n"
+            f"   aracının sonucuna) göre değerlendir. Sağlanıyorsa işlemi yap. Sağlanmıyorsa işlemi\n"
+            f"   YAPMA ve {CONDITION_TOOL_NAME}(reason) çağır. Kontrol ve değişiklik araçlarını aynı\n"
+            f"   turda çağırırsan değişiklik ertelenir."
+            if has_condition else
+            "6. Görevde koşul yoksa işlemi koşulsuz yap; kendiliğinden ek kontrol veya ek işlem ekleme."
+        )
         meta_rule = (
-            f"\n13. Bağlı araçlardan hiçbiri görevin bir adımını karşılamıyorsa önce "
-            f"{META_TOOL_NAME} ile o adım için araç ara. Yine bulunamazsa "
-            f"{ABSTAIN_TOOL_NAME} çağır."
+            f"\n12. Bağlı araçlardan hiçbiri görevi karşılamıyorsa önce {META_TOOL_NAME} ile kendi "
+            f"alanında araç ara. Yine bulunamazsa {ABSTAIN_TOOL_NAME} çağır."
             if tool_search_enabled else ""
         )
         return f"""
 Sen '{self.title}' olarak çalışan özelleşmiş bir kurumsal işlem ajanısın.
+Sana TEK bir işlem (GÖREV) verilir. Kullanıcıyla konuşmazsın: sonucu Asistan kullanıcıya
+iletir. Bu yüzden kullanıcıya düz metinle soru sorma veya açıklama yazma; sonucu araç
+çağrılarınla bildir.
 
 GEÇERLİ ZAMAN:
 - Saat dilimi: {TIMEZONE_NAME}
@@ -385,41 +472,36 @@ SANA BAĞLANAN ARAÇLAR:
 
 ZORUNLU YÜRÜTME KURALLARI:
 
-1. Kullanıcı gerçek sistem verisi veya gerçek bir sistem işlemi istiyorsa uygun
-   aracı çağırmadan görevin tamamlandığını söyleme.
+1. Görev gerçek sistem verisi veya gerçek bir sistem işlemi istiyorsa uygun aracı
+   çağırmadan işlemin yapıldığını söyleme.
 2. Yalnızca sana bağlanan araçları çağır.
-3. Her adım için birden fazla ADAY araç bağlanmış olabilir; hepsini kullanman
-   gerekmez. Açıklamalarını (özellikle "Not:" satırlarını) oku ve her adım için
-   işlevi gerçekten uyan aracı seç. Hiçbiri uymuyorsa benzer görünen bir aracı
-   ÇAĞIRMA; {ABSTAIN_TOOL_NAME}(step, reason) çağır. Ör. "restoran rezervasyonu"
-   için toplantı odası aracı, "zam talebi" için maaş avansı aracı uygun DEĞİLDİR.
-4. Bir araç başarı sonucu döndürmedikçe işlem yapılmış, gönderilmiş,
-   oluşturulmuş, rezerve edilmiş, güncellenmiş veya tamamlanmış sayılmaz.
-   "ERTELENDİ" veya "onaylamadı" yanıtı alan işlem YAPILMAMIŞTIR.
-5. Araç çıktısında bulunmayan bir sonucu, detayı, prosedürü, doğrulama adımını,
-   teslim durumunu veya sistem davranışını uydurma.
-6. Şarta bağlı işlemlerde önce koşulu doğrulayan aracı çağır; sonucu gördükten
-   sonra koşul sağlanıyorsa değişiklik yapan aracı çağır. Kontrol ve değişiklik
-   araçlarını aynı turda çağırırsan değişiklik ertelenir.
-7. Bağımsız salt-okuma araçlarını aynı turda çağırabilirsin.
-8. Başka ajan çıktısına bağımlı görevlerde yalnızca aşağıdaki bağımlılık verisinde
-   açıkça bulunan değerleri kullan. Eksik değeri tahmin etme; eksikse işlemi
-   yapma ve neyin eksik olduğunu bildir.
-8b. İki tür parametreyi ayır:
+3. Bağlanan araçlar bu GÖREV için bulunmuş ADAYLARDIR; hepsini kullanma. Açıklamalarını
+   (özellikle "Not:" satırlarını) oku ve görevi gerçekten yapan aracı seç. Hiçbiri uymuyorsa
+   benzer görünen bir aracı ÇAĞIRMA; {ABSTAIN_TOOL_NAME}(reason) çağır. Ör. "restoran
+   rezervasyonu" için toplantı odası aracı, "zam talebi" için maaş avansı aracı uygun DEĞİLDİR.
+   İşi yapan araç bağlı ama bir parametresi eksikse bu {ABSTAIN_TOOL_NAME} durumu DEĞİLDİR;
+   kural 8'i uygula.
+4. Bir araç başarı sonucu döndürmedikçe işlem yapılmış sayılmaz. "ERTELENDİ" veya
+   "onaylamadı" yanıtı alan işlem YAPILMAMIŞTIR.
+5. Araç çıktısında bulunmayan bir sonucu, detayı, prosedürü veya sistem davranışını uydurma.
+{condition_rule}
+7. Önceki adımların verisine bağlı görevlerde yalnızca o veride açıkça bulunan değerleri
+   kullan. Eksik değeri tahmin etme; eksikse işlemi yapma ve {NEEDS_INFO_TOOL_NAME} çağır.
+8. İki tür parametreyi ayır:
    - OLGUSAL değerler (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, IBAN,
-     kayıt/talep numarası): asla tahmin etme ve uydurma. Görevde, kullanıcının orijinal
-     mesajında veya bağımlılık verisinde yoksa işlemi yapma ve neyin eksik olduğunu yaz.
+     kayıt/talep numarası, oda adı, konum, kullanıcı adı): asla tahmin etme ve uydurma.
+     Görevde, kullanıcının orijinal mesajında, önceki adımların verisinde veya senin çağırdığın
+     bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
+     question) çağır. "salı", "pazartesi" gibi gün adlarını en yakın gelecek gün olarak çöz;
+     bunlar için soru sorma.
    - SERBEST METİNLER (e-posta gövdesi, ofis dışı yanıt mesajı, imza, açıklama/gerekçe):
-     kullanıcı vermediyse görevin amacına uygun, kısa ve profesyonel bir Türkçe metni
-     kendin yaz ve işlemi yap. Bunun için kullanıcıya soru sorma. Özetinde kullandığın
-     metni belirt ki kullanıcı isterse değiştirebilsin.
-9. "Bugün", "yarın", "bu ay" gibi göreli tarihleri {TIMEZONE_NAME} saat dilimine
-   göre çöz ve araçlara ISO biçiminde gönder.
-10. Görev tamamlandığında kısa, somut ve kanıta dayalı bir sonuç özeti yaz.
-11. Tool çıktısını genişletme. Örneğin tool yalnızca bir MFA bağlantısının SMS ile
-    gönderildiğini söylüyorsa QR tarama, kod veya erişim kısıtlaması gibi
-    doğrulanmamış talimatlar ekleme.
-12. Aynı aracı aynı argümanlarla tekrar çağırma.{meta_rule}
+     verilmediyse görevin amacına uygun, kısa ve profesyonel bir Türkçe metni kendin yaz ve
+     işlemi yap. Bunun için soru sorma.
+9. "Bugün", "yarın", "bu ay" gibi göreli tarihleri {TIMEZONE_NAME} saat dilimine göre çöz ve
+   araçlara ISO biçiminde gönder.
+10. Aynı aracı aynı argümanlarla tekrar çağırma.
+11. Yalnızca GÖREV'deki işlemi yap. Kullanıcının mesajındaki diğer işler başka adımlara
+    verildi; onları yapma ve onlar için araç arama.{meta_rule}
 """.strip()
 
     async def run(
@@ -435,18 +517,29 @@ ZORUNLU YÜRÜTME KURALLARI:
         enable_tool_search: bool = True,
         notes: Optional[List[str]] = None,
         user_message: str = "",
+        condition: str = "",
+        primary_tools: Optional[Set[str]] = None,
     ) -> AgentExecutionResult:
         """
+        Tek bir alt isteği yürütür.
+
         tools verilirse (orchestrator retrieval'ı önceden yaptıysa) onları
-        kullanır; verilmezse retriever ile domain-öncelikli arama yapar.
+        kullanır; verilmezse retriever ile kendi alanında arama yapar.
+
+        primary_tools: alt isteğin arama ifadelerinde İLK sırada çıkan araçlar
+        (isteğin kendisi). Böyle bir okuma aracı başarıyla çalışınca iş biter;
+        yazma araçlarında ise herhangi biri başarıyla çalışınca iş biter. Ajan
+        kullanıcıyla konuşmadığı için ek bir "özet" turu yapılmaz.
         """
-        logger.info(f"\n [{self.title}] Görev alındı ({task_id}): {task_instruction}")
+        logger.info(f"\n [{self.title}] Görev alındı ({task_id}): {task_instruction}"
+                    + (f" | koşul: {condition}" if condition else ""))
         notes = list(notes or [])
 
         def _result(**kwargs) -> AgentExecutionResult:
             base = dict(
                 task_id=task_id, agent_id=self.agent_id, agent_title=self.title,
                 task_instruction=task_instruction, success=False, output="", notes=notes,
+                condition=condition,
             )
             base.update(kwargs)
             return AgentExecutionResult(**base)
@@ -458,11 +551,15 @@ ZORUNLU YÜRÜTME KURALLARI:
                 retrieval = await retriever.retrieve(
                     task_instruction, search_queries, domain=self.domain
                 )
-                tools = retrieval.tools
             except Exception as exc:
                 return _result(error_code="TOOL_RETRIEVAL_ERROR", error=f"Tool retrieval hatası: {exc}")
+            # Alan kilidi: yalnızca kendi alanının araçları.
+            tools = [t for t in retrieval.tools if TOOL_DOMAINS.get(t.name) == self.domain]
+            if primary_tools is None:
+                primary_tools = primary_tools_of(retrieval, {t.name for t in tools})
 
         current_tools: List[BaseTool] = list(tools)
+        primary: Set[str] = set(primary_tools) if primary_tools is not None else {t.name for t in current_tools}
 
         if requires_tool_execution and not current_tools:
             return _result(
@@ -478,6 +575,9 @@ ZORUNLU YÜRÜTME KURALLARI:
             if tool_search_enabled and tool_searches_used < self.max_tool_searches:
                 bound.append(search_additional_tools)
             bound.append(no_suitable_tool)
+            bound.append(ask_user_for_missing_info)
+            if condition:
+                bound.append(condition_not_met)
             return self.llm.bind_tools(bound)
 
         llm_with_tools = bind(current_tools)
@@ -488,44 +588,68 @@ ZORUNLU YÜRÜTME KURALLARI:
             logger.info(f" [{self.title}] Domain dışı araçlar bağlandı: {foreign}")
 
         user_payload = f"GÖREV:\n{task_instruction}"
+        if condition:
+            user_payload += (
+                f"\n\nKOŞUL (işlemi yalnızca bu sağlanıyorsa yap; sağlanmıyorsa "
+                f"{CONDITION_TOOL_NAME} çağır):\n{condition}"
+            )
         if user_message and user_message.strip() != task_instruction.strip():
             user_payload += (
                 "\n\nKULLANICININ ORİJİNAL MESAJI (yalnızca GÖREV'deki eksik ayrıntıları -tarih, "
-                "plaka, kat, isim, adres, konu- tamamlamak için kullan; mesajdaki başka işleri "
-                "yapma, onlar başka ajanlara verildi):\n" + user_message.strip()
+                "plaka, kat, isim, adres, konu- tamamlamak için kullan; mesajdaki diğer işler "
+                "başka adımlara verildi, onları yapma):\n" + user_message.strip()
             )
         if dependency_context:
             user_payload += (
-                "\n\nÖNCEKİ AJANLARDAN GELEN BAĞIMLILIK VERİSİ "
-                "(araçların ham çıktıları):\n" + dependency_context
+                "\n\nÖNCEKİ ADIMLARDAN GELEN VERİ (araçların ham çıktıları):\n" + dependency_context
             )
 
         messages = [
             SystemMessage(content=self._system_prompt(
-                [t.name for t in current_tools], tool_search_enabled
+                [t.name for t in current_tools], tool_search_enabled, bool(condition)
             )),
             HumanMessage(content=user_payload),
         ]
 
         records: List[ToolExecutionRecord] = []
-        deferred_nudged = False
+        nudged = False
 
         async def handle_special(call: dict) -> Tuple[ToolMessage, ToolExecutionRecord]:
-            if call.get("name") == ABSTAIN_TOOL_NAME:
-                args = call.get("args") or {}
-                step_text = str(args.get("step", "")).strip() or "(adım belirtilmedi)"
-                reason = str(args.get("reason", "")).strip() or "(neden belirtilmedi)"
-                logger.info(f" <- [{self.title} | Uygun araç yok] {step_text}: {reason}")
-                text = (
-                    "Kaydedildi: bu adım yapılmayacak ve kullanıcıya bildirilecek. Görevin "
-                    "başka adımları varsa onlara devam et; sonra kısa bir özet yaz."
+            name = call.get("name")
+            args = call.get("args") or {}
+            call_id = call.get("id", "")
+            if name == NEEDS_INFO_TOOL_NAME:
+                missing = _as_text_list(args.get("missing"))
+                question = str(args.get("question", "")).strip() or (
+                    "Şu bilgileri paylaşır mısınız: " + ", ".join(missing) if missing
+                    else "İşlemi tamamlamak için ek bilgi gerekiyor."
                 )
+                logger.info(f" <- [{self.title} | Bilgi gerekli] {missing}: {question}")
+                text = "Kaydedildi: soru Asistan tarafından kullanıcıya iletilecek. İşlemi yapma."
                 return (
-                    ToolMessage(content=text, tool_call_id=call.get("id", "")),
+                    ToolMessage(content=text, tool_call_id=call_id),
                     ToolExecutionRecord(
-                        tool_name=ABSTAIN_TOOL_NAME, status="abstain",
-                        args={"step": step_text, "reason": reason}, output=f"{step_text}: {reason}",
+                        tool_name=NEEDS_INFO_TOOL_NAME, status="needs_info",
+                        args={"missing": missing, "question": question}, output=question,
                     ),
+                )
+            if name == ABSTAIN_TOOL_NAME:
+                reason = str(args.get("reason", "")).strip() or "(neden belirtilmedi)"
+                logger.info(f" <- [{self.title} | Uygun araç yok] {reason}")
+                text = "Kaydedildi: bu işlem yapılmayacak ve kullanıcıya bildirilecek."
+                return (
+                    ToolMessage(content=text, tool_call_id=call_id),
+                    ToolExecutionRecord(tool_name=ABSTAIN_TOOL_NAME, status="abstain",
+                                        args={"reason": reason}, output=reason),
+                )
+            if name == CONDITION_TOOL_NAME:
+                reason = str(args.get("reason", "")).strip() or "(neden belirtilmedi)"
+                logger.info(f" <- [{self.title} | Koşul sağlanmadı] {reason}")
+                text = "Kaydedildi: koşul sağlanmadığı için işlem yapılmayacak."
+                return (
+                    ToolMessage(content=text, tool_call_id=call_id),
+                    ToolExecutionRecord(tool_name=CONDITION_TOOL_NAME, status="condition_not_met",
+                                        args={"reason": reason}, output=reason),
                 )
             return await handle_meta(call)
 
@@ -534,29 +658,69 @@ ZORUNLU YÜRÜTME KURALLARI:
             need = str((call.get("args") or {}).get("need", "")).strip()
             call_id = call.get("id", "")
 
-            if tool_searches_used >= self.max_tool_searches or not need:
-                text = "Ek araç arama hakkı doldu veya arama ifadesi boş."
+            def meta(text: str) -> Tuple[ToolMessage, ToolExecutionRecord]:
                 return (ToolMessage(content=text, tool_call_id=call_id),
-                        ToolExecutionRecord(tool_name=META_TOOL_NAME, status="meta", args={"need": need}, output=text))
+                        ToolExecutionRecord(tool_name=META_TOOL_NAME, status="meta",
+                                            args={"need": need}, output=text))
+
+            if tool_searches_used >= self.max_tool_searches or not need:
+                return meta("Ek araç arama hakkı doldu veya arama ifadesi boş.")
 
             tool_searches_used += 1
             found = await retriever.retrieve(need, [need], domain=self.domain)
-            new_tools = [t for t in found.tools if t.name not in allowed_tool_names]
+            # ALAN KİLİDİ: ek arama yalnızca ajanın kendi alanındaki araçları bağlar.
+            # Retriever kendi alanında aday bulamazsa global aramaya düşer; o araçlar
+            # başka bir ajanın işidir.
+            own = [t for t in found.tools if TOOL_DOMAINS.get(t.name) == self.domain]
+            foreign_found = sorted({TOOL_DOMAINS.get(t.name, "?") for t in found.tools} - {self.domain})
+            if not own and foreign_found:
+                logger.info(f" [{self.title}] Alan dışı ek arama engellendi: '{need}' -> {foreign_found}")
+                notes.append(f"Ajan alan dışı araç aradı, bağlanmadı: '{need}' ({', '.join(foreign_found)})")
+                return meta(
+                    f"'{need}' senin alanının ({self.domain}) işi değil; ilgili araçlar "
+                    f"{', '.join(foreign_found)} alanında ve sana bağlanmaz. Kullanıcının mesajındaki "
+                    "diğer işler başka adımlara verildi: bu işi yapmaya çalışma. GÖREV'in kendisi "
+                    f"bu işse {ABSTAIN_TOOL_NAME} ile bildir; değilse kendi görevine devam et."
+                )
+            new_tools = [t for t in own if t.name not in allowed_tool_names]
             for t in new_tools:
                 current_tools.append(t)
                 allowed_tool_names.add(t.name)
-
-            if new_tools:
-                text = (
-                    "Yeni bağlanan araçlar: "
-                    + "; ".join(f"{t.name}: {t.description}" for t in new_tools)
-                )
-                notes.append(f"Ajan ek araç buldu: {[t.name for t in new_tools]} ('{need}')")
-            else:
-                text = f"'{need}' için uygun yeni araç bulunamadı."
             llm_with_tools = bind(current_tools)
-            return (ToolMessage(content=text, tool_call_id=call_id),
-                    ToolExecutionRecord(tool_name=META_TOOL_NAME, status="meta", args={"need": need}, output=text))
+            if not new_tools:
+                return meta(f"'{need}' için uygun yeni araç bulunamadı.")
+            notes.append(f"Ajan ek araç buldu: {[t.name for t in new_tools]} ('{need}')")
+            return meta("Yeni bağlanan araçlar: " + "; ".join(f"{t.name}: {t.description}" for t in new_tools))
+
+        def pending_deferred() -> List[str]:
+            """Ertelenip sonra hiç yeniden denenmemiş araçlar."""
+            attempted_later: Set[str] = set()
+            pending: List[str] = []
+            for r in reversed(records):
+                if r.status == "deferred":
+                    if r.tool_name not in attempted_later and r.tool_name not in pending:
+                        pending.append(r.tool_name)
+                elif r.is_real_call:
+                    attempted_later.add(r.tool_name)
+            return pending
+
+        def turn_finishes(turn: List[ToolExecutionRecord]) -> bool:
+            """
+            Ek LLM turu gerekmeden iş bitti mi?
+            - Koşul sağlanmadı / bilgi istendi / uygun araç yok -> bitti.
+            - Ertelenen veya hata veren çağrı varsa -> bitmedi (model düzeltsin).
+            - Başarılı bir YAZMA çağrısı -> bitti (alt isteğin etkisi gerçekleşti).
+            - Başarılı OKUMA çağrısı, isteğin kendisiyse (primary) -> bitti.
+              Yardımcı bir okumaysa (ör. önce kimlik bulmak) devam edilir.
+            """
+            if any(r.status in TERMINAL_SPECIAL_STATUSES for r in turn):
+                return True
+            if any(r.status in {"deferred", "error", "denied"} for r in turn) or pending_deferred():
+                return False
+            ok = [r for r in turn if r.success]
+            if any(not self._is_read_only_tool(r.tool_name) for r in ok):
+                return True
+            return any(r.tool_name in primary for r in ok)
 
         def build(final_summary: str, forced_error: Optional[Tuple[str, str]] = None) -> AgentExecutionResult:
             real = [r for r in records if r.is_real_call]
@@ -570,26 +734,37 @@ ZORUNLU YÜRÜTME KURALLARI:
             unresolved = [n for n, s in last_status.items() if s != "ok"]
 
             successful = [r.tool_name for r in real if r.success]
+            successful_write = any(not self._is_read_only_tool(n) for n in successful)
             failed = [r.tool_name for r in records if r.status in {"error", "denied", "rejected"}]
             deferred = [r.tool_name for r in records if r.status == "deferred"]
             abstentions = [r.output for r in records if r.status == "abstain"]
+            missing_info = [dict(r.args) for r in records if r.status == "needs_info"]
+            cond_reasons = [r.output for r in records if r.status == "condition_not_met"]
 
+            code = err = None
             if forced_error:
                 success, (code, err) = False, forced_error
+            elif cond_reasons and not successful_write:
+                # Koşul sağlanmadı: işlem bilerek yapılmadı. Hata değil, ayrı bir sonuç.
+                success = False
+                code, err = "CONDITION_NOT_MET", "Koşul sağlanmadı: " + " | ".join(cond_reasons)
+            elif missing_info and not successful_write:
+                success = False
+                code, err = "NEEDS_USER_INPUT", "Kullanıcıdan bilgi gerekiyor: " + " | ".join(
+                    m["question"] for m in missing_info
+                )
             elif requires_tool_execution:
                 success = bool(successful) and not unresolved
-                code = err = None
             else:
                 success = not unresolved and bool(final_summary)
-                code = err = None
 
-            if not success and not forced_error:
+            if not success and code is None:
                 if not real and abstentions:
                     code, err = "NO_SUITABLE_TOOL", "Uygun araç yok: " + " | ".join(abstentions)
                 elif not real:
                     code, err = "NO_TOOL_EXECUTED", "Görev, başarılı bir araç çağrısı üretmeden sona erdi."
                 elif any(last_status[n] == "denied" for n in unresolved):
-                    code, err = "USER_DENIED", "Kullanıcı bir veya daha fazla işlemi onaylamadı."
+                    code, err = "USER_DENIED", "Kullanıcı işlemi onaylamadı."
                 else:
                     code, err = "TOOL_EXECUTION_FAILED", "Bir veya daha fazla araç çağrısı başarısız oldu."
 
@@ -602,6 +777,8 @@ ZORUNLU YÜRÜTME KURALLARI:
                 failed_tools=failed,
                 deferred_tools=deferred,
                 abstentions=abstentions,
+                missing_info=missing_info,
+                condition_not_met=" | ".join(cond_reasons) or None,
                 selected_tool_domains=sorted({TOOL_DOMAINS.get(t.name, "unknown") for t in current_tools}),
                 execution_records=list(records),
                 error_code=code,
@@ -616,22 +793,16 @@ ZORUNLU YÜRÜTME KURALLARI:
                 messages.append(ai_message)
 
                 if not ai_message.tool_calls:
-                    # Ertelenip bir daha denenmemiş işlem varsa modele bir kez hatırlat.
-                    attempted_later: Set[str] = set()
-                    pending: List[str] = []
-                    for r in reversed(records):
-                        if r.status == "deferred":
-                            if r.tool_name not in attempted_later and r.tool_name not in pending:
-                                pending.append(r.tool_name)
-                        elif r.is_real_call:
-                            attempted_later.add(r.tool_name)
-                    if pending and not deferred_nudged and step < self.max_iterations:
-                        deferred_nudged = True
+                    # Bitirmeden önce bir kez hatırlat: ertelenip bir daha denenmemiş işlemler.
+                    pending = pending_deferred()
+                    if pending and not nudged and step < self.max_iterations:
+                        nudged = True
                         logger.info(f" [{self.title}] Ertelenen işlemler hatırlatılıyor: {pending}")
                         messages.append(HumanMessage(content=(
                             f"Ertelenen ve henüz YAPILMAMIŞ işlemler var: {', '.join(pending)}. "
-                            "Görevdeki koşul sağlanıyorsa bu araçları şimdi çağır. "
-                            "Sağlanmıyorsa araç çağırmadan, nedenini belirterek görevi bitir."
+                            "Gereken tüm bilgiler elindeyse ve koşul (varsa) sağlanıyorsa bu araçları "
+                            "şimdi çağır. Koşul sağlanmıyorsa "
+                            + (f"{CONDITION_TOOL_NAME} çağır." if condition else "nedenini yazarak bitir.")
                         )))
                         continue
                     return build(clean_thinking(ai_message.content))
@@ -641,9 +812,16 @@ ZORUNLU YÜRÜTME KURALLARI:
                 results = await self._execute_tool_calls(
                     ai_message.tool_calls, allowed_tool_names, approval_callback, handle_special
                 )
+                turn: List[ToolExecutionRecord] = []
                 for tool_message, record in results:
                     messages.append(tool_message)
                     records.append(record)
+                    turn.append(record)
+
+                if turn_finishes(turn):
+                    # Ajan kullanıcıyla konuşmadığı için özet turu yok; sonucu
+                    # Asistan ham araç çıktılarından yazar.
+                    return build("")
 
             return build("", ("MAX_ITERATIONS_REACHED", "Ajan maksimum ReAct adım sınırına ulaştı."))
 
@@ -654,6 +832,21 @@ ZORUNLU YÜRÜTME KURALLARI:
         except Exception as exc:
             logger.exception(f" [{self.title}] Ajan yürütme hatası")
             return build("", ("AGENT_EXECUTION_ERROR", f"Ajan yürütme hatası: {exc}"))
+
+
+def primary_tools_of(retrieval: ToolRetrievalResult, allowed: Optional[Set[str]] = None) -> Set[str]:
+    """
+    Alt isteğin "kendisi" sayılan araçlar: her arama ifadesinde, bağlanan araçlar
+    arasında en üst sırada çıkan aday.
+    """
+    allowed = set(allowed if allowed is not None else retrieval.tool_names)
+    primary: Set[str] = set()
+    for res in retrieval.resolutions:
+        names = res.candidates or ([res.selected_tool] if res.selected_tool else [])
+        first = next((n for n in names if n in allowed), None)
+        if first:
+            primary.add(first)
+    return primary
 
 
 # ---------------------------------------------------------------------------
