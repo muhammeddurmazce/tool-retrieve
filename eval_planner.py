@@ -75,7 +75,7 @@ def _dev_set() -> List[dict]:
          "actions": [{"tool": "get_meal_card_balance"}, {"tool": "get_pension_contributions"}]},
         {"q": "VPN şifremi sıfırla, bir de yeni telefonuma authenticator kurmam gerekiyor, MFA'mı sıfırla.",
          "actions": [{"tool": "reset_vpn_password"}, {"tool": "reset_mfa_device"}]},
-        {"q": "2026-12-22 saat 14:00 için Boğaziçi odasını ayır ve odaya 8 kişilik kahve ikramı iste.",
+        {"q": "2026-12-22 saat 14:00 için Boğaziçi odasını ayır ve odaya 8 kişilik kahve ikramı ayarla.",
          "actions": [{"tool": "book_meeting_room", "contains": ["Boğaziçi", "2026-12-22", "14:00"]},
                      {"tool": "request_meeting_catering", "contains": ["8"]}]},
         {"q": "Maaşıma zam istiyorum ve kalan izin günümü söyle.",
@@ -83,7 +83,7 @@ def _dev_set() -> List[dict]:
         {"q": "Bordromu getir ama kimseye mail atma.",
          "actions": [{"tool": "get_monthly_payroll"}]},
         {"q": "Merhaba, nasılsın?", "actions": [], "chat": True},
-        {"q": "Dün müşteri yemeği için 1250 TL harcadım, masrafını gir; ayrıca EXP-77 numaralı masraf geri ödemem ne durumda?",
+        {"q": "Dün müşteriyle akşamki iş görüşmesinde 1250 TL harcadım, masrafını gir; ayrıca EXP-77 numaralı masraf geri ödemem ne durumda?",
          "actions": [{"tool": "submit_expense_report", "contains": ["1250"]},
                      {"tool": "get_expense_reimbursement_status", "contains": ["EXP-77"]}]},
         {"q": "Laptopumun klavyesi bozuldu, arıza kaydı aç ve kayıt numarasını yöneticim mert.demir@sirket.com'a ilet.",
@@ -121,11 +121,7 @@ def _dev_set() -> List[dict]:
         {"q": "Ankara ofisinin adresini bul ve 2027-01-07 için Ankara ofisi ziyaretinde kullanmak üzere şirket aracı ayır.",
          "actions": [{"tool": "get_branch_office_directory"},
                      {"tool": "book_company_pool_car", "contains": ["2027-01-07"]}]},
-    ]
-
-
-def _heldout_set() -> List[dict]:
-    return [
+        # ===== Eski heldout (2026-12-20): prompt örnekleriyle örtüştüğü için dev'e taşındı. =====
         {"q": "aralık bordrom ne kadar, rakamı muhasebe@sirket.com a da yolla",
          "actions": [{"tool": "get_monthly_payroll"},
                      {"tool": "send_email", "after": ["get_monthly_payroll"], "contains": ["muhasebe@sirket.com"]}]},
@@ -158,12 +154,12 @@ def _heldout_set() -> List[dict]:
         {"q": "kampanya@hediye-kazan.biz adresinden 'Ödül kazandınız' konulu şüpheli bir mail geldi; güvenliğe bildir ve bu göndereni engelle.",
          "actions": [{"tool": "report_phishing_email", "contains": ["hediye-kazan.biz"]},
                      {"tool": "block_email_sender", "contains": ["hediye-kazan.biz"]}]},
-        {"q": "Bordromu getirme, sadece bu yıl ne kadar gelir vergisi kesildiğini göster.",
+        {"q": "Bordromu getirme, sadece bu yılki toplam vergi kesintimi göster.",
          "actions": [{"tool": "get_annual_tax_certificate"}]},
-        {"q": "RZ-45 numaralı oda rezervasyonumu iptal et ve yerine 2026-12-24 10:00 için Galata odasını ayır.",
+        {"q": "RZ-45 numaralı oda rezervasyonunu iptal et ve yerine 2026-12-24 10:00 için Galata odasını ayır.",
          "actions": [{"tool": "cancel_meeting_room_booking", "contains": ["RZ-45"]},
                      {"tool": "book_meeting_room", "contains": ["Galata", "2026-12-24"]}]},
-        {"q": "Geçen yıl ne kadar prim almışım, terfi geçmişim de nasıl?",
+        {"q": "Geçen sene kaç para prim almışım, terfi geçmişim de nasıl?",
          "actions": [{"tool": "get_bonus_history"}, {"tool": "get_promotion_history"}]},
         {"q": "Zimmetimdeki cihazları listele, aralarında monitör yoksa ek monitör talep et.",
          "actions": [{"tool": "get_assigned_it_assets"},
@@ -181,6 +177,92 @@ def _heldout_set() -> List[dict]:
         {"q": "Mail kutum doldu 10 GB'a çıkar, bir de Figma lisansı istiyorum.",
          "actions": [{"tool": "request_mailbox_quota_increase", "contains": ["10"]},
                      {"tool": "request_software_license", "contains": ["Figma"]}]},
+    ]
+
+
+def _heldout_set() -> List[dict]:
+    # HELDOUT: prompt veya örnek ayarı için KULLANILMAZ; yalnızca son ölçümde bir kez koşulur.
+    # (2026-12-20'de yeniden yazıldı. Önceki heldout prompt örnekleriyle örtüştüğü için dev'e taşındı.)
+    # Hatalara bakıp planlayıcı promptunu değiştirirsen bu seti dev'e taşı ve yeni bir heldout yaz.
+    # İçerik: çok istekli, bağımlı, koşullu, olumsuzlamalı, kapsam dışı, karışık ve sohbet.
+    # check_leakage.py bu setin prompt ve araç örnekleriyle örtüşmediğini denetler.
+    return [
+        # çok istekli, bağımsız
+        {"q": "Mart ayı vardiya çizelgemi getir ve 2027-03-08 için 3 saat fazla mesai bildir.",
+         "actions": [{"tool": "get_shift_schedule"},
+                     {"tool": "request_overtime", "contains": ["2027-03-08"]}]},
+        # veri bağımlılığı
+        {"q": "Kurumsal kartın şubat ekstresini çıkar ve toplam tutarı finans.ekip@kurum.com.tr adresine gönder.",
+         "actions": [{"tool": "get_corporate_card_statement"},
+                     {"tool": "send_email", "after": ["get_corporate_card_statement"],
+                      "contains": ["finans.ekip@kurum.com.tr"]}]},
+        # koşullu
+        {"q": "Bu yılki performans notum 4'ün üzerindeyse Kubernetes 101 eğitimine kaydol.",
+         "actions": [{"tool": "get_performance_review"},
+                     {"tool": "enroll_training_course", "after": ["get_performance_review"], "cond": True,
+                      "contains": ["Kubernetes 101"]}]},
+        # olumsuzlama
+        {"q": "Yemekhanenin yarınki menüsünü söyle; servis saatlerine bakmana gerek yok.",
+         "actions": [{"tool": "get_cafeteria_menu", "contains": [_rel(1)]}]},
+        # tamamen kapsam dışı
+        {"q": "Yönetim kurulu toplantısı için 10 sayfalık bir sunum taslağı hazırla.", "actions": []},
+        # karışık: bir kısmı kapsam dışı
+        {"q": "Teams'te yeni bir kanal oluştur ve misafirim Derya Kaplan için bugün 6 saatlik misafir ağı hesabı aç.",
+         "actions": [{"tool": "create_guest_wifi_credentials", "contains": ["Derya Kaplan"]}]},
+        # sohbet
+        {"q": "Teşekkürler, bugünlük bu kadar.", "actions": [], "chat": True},
+        # aynı ajana iki işlem
+        {"q": "Satış ekibi dağıtım listesine deniz.acar@kurum.com.tr adresini ekle ve gelen kutumda 'Q2 hedefleri' konulu mailleri bul.",
+         "actions": [{"tool": "manage_distribution_list", "contains": ["deniz.acar@kurum.com.tr"]},
+                     {"tool": "search_emails", "contains": ["Q2 hedefleri"]}]},
+        # bağımlı + bağımsız
+        {"q": "Geçen yılın prim dökümünü çıkar, sonucu yöneticim tolga.er@kurum.com.tr'ye ilet; ayrıca 2027-05-03'te evden çalışacağım.",
+         "actions": [{"tool": "get_bonus_history"},
+                     {"tool": "send_email", "after": ["get_bonus_history"], "contains": ["tolga.er@kurum.com.tr"]},
+                     {"tool": "request_remote_work", "contains": ["2027-05-03"]}]},
+        # koşullu, farklı alanlar
+        {"q": "PO-5120 siparişi onaylandıysa INV-3390 numaralı faturayı ödemeye al.",
+         "actions": [{"tool": "get_purchase_order_status", "contains": ["PO-5120"]},
+                     {"tool": "approve_vendor_invoice", "after": ["get_purchase_order_status"], "cond": True,
+                      "contains": ["INV-3390"]}]},
+        # tamamen kapsam dışı (benzer kelime: servis/otobüs)
+        {"q": "Bu yılki şirket pikniği için otobüs kirala ve katılımcı listesi çıkar.", "actions": []},
+        # iki sorun bildirimi
+        {"q": "7. kattaki yazıcı mürekkep basmıyor, arızayı bildir; bir de 7. kattaki klimayı 23 dereceye ayarlat.",
+         "actions": [{"tool": "open_printer_support_ticket"},
+                     {"tool": "request_hvac_adjustment", "contains": ["23"]}]},
+        # veri bağımlılığı
+        {"q": "Zimmetimdeki cihazların listesini envanter@kurum.com.tr adresine gönder.",
+         "actions": [{"tool": "get_assigned_it_assets"},
+                     {"tool": "send_email", "after": ["get_assigned_it_assets"], "contains": ["envanter@kurum.com.tr"]}]},
+        # tamamen kapsam dışı
+        {"q": "Yeni ürün lansmanı için bir basın bülteni yaz.", "actions": []},
+        # olumsuzlama
+        {"q": "IBAN'ımı TR12 0001 0000 0000 0000 0000 01 olarak güncelle; avans talebimi iptal etmene gerek yok.",
+         "actions": [{"tool": "update_bank_iban", "contains": ["TR12 0001 0000 0000 0000 0000 01"]}]},
+        # karışık: koşullu + kapsam dışı
+        {"q": "İzin bakiyem en az 5 iş günü ise 2027-06-14 – 2027-06-18 arasında izinli olayım; ayrıca tatil için bana otel öner.",
+         "actions": [{"tool": "get_leave_balance"},
+                     {"tool": "create_leave_request", "after": ["get_leave_balance"], "cond": True,
+                      "contains": ["2027-06-14", "2027-06-18"]}]},
+        # iki veriye bağlı tek mail
+        {"q": "Yemek kartımda kalan tutarı ve BES kesintilerimi getir, ikisini birlikte ik.destek@kurum.com.tr'ye mail at.",
+         "actions": [{"tool": "get_meal_card_balance"}, {"tool": "get_pension_contributions"},
+                     {"tool": "send_email", "after": ["get_meal_card_balance", "get_pension_contributions"],
+                      "contains": ["ik.destek@kurum.com.tr"]}]},
+        # çok istekli, değer koruma
+        {"q": "Bugünden itibaren 3 günlük R-7702 numaralı raporum var; raporu gir ve rapor bitene kadar mailime otomatik yanıt koy.",
+         "actions": [{"tool": "report_sick_leave", "contains": ["R-7702", _rel(0)]},
+                     {"tool": "set_out_of_office", "contains": [_rel(0)]}]},
+        # aynı ajana iki işlem (kaldır + iste)
+        {"q": "Eski Photoshop lisansımı kaldırt, yerine Affinity Designer lisansı iste.",
+         "actions": [{"tool": "request_software_uninstall", "contains": ["Photoshop"]},
+                     {"tool": "request_software_license", "contains": ["Affinity Designer"]}]},
+        # üç alan
+        {"q": "Yarın Bursa şubesine gideceğim: şubenin adresini getir, yarın için havuz aracı ayır ve yöneticim ece.tan@kurum.com.tr'ye bilgi maili at.",
+         "actions": [{"tool": "get_branch_office_directory", "contains": ["Bursa"]},
+                     {"tool": "book_company_pool_car", "contains": [_rel(1), "Bursa"]},
+                     {"tool": "send_email", "contains": ["ece.tan@kurum.com.tr"]}]},
     ]
 
 

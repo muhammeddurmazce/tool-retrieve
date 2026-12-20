@@ -48,13 +48,13 @@ def register_tool(
 # ==========================================
 # 1. İK (HR) DOMAIN — 22 ARAÇ
 # ==========================================
-@register_tool("hr", ["Bu ayki maaş bilgimi getir", "Bordromu görüntüle", "Hesabıma yatan net maaş ne kadar"], read_only=True,
+@register_tool("hr", ["Bu ayın maaş dökümünü göster", "Bordromu görüntüle", "Hesabıma yatan net maaş ne kadar"], read_only=True,
                not_for="Maaş avansı (request_salary_advance), banka için resmi maaş yazısı (generate_bank_salary_letter) veya maaş IBAN değişikliği (update_bank_iban) için kullanılmaz.")
 def get_monthly_payroll(month: str) -> str:
     """Çalışanın belirtilen aya ait maaş ve bordro bilgilerini getirir. Format: YYYY-MM"""
     return f"{month} dönemi net maaşınız: 85.000 TL (Bordro onaylandı)."
 
-@register_tool("hr", ["Yıllık izin talebi oluştur", "Tatile çıkacağım izin girişi yap", "Senelik izin al"],
+@register_tool("hr", ["Yıllık izin talebi oluştur", "Tatile çıkacağım, izin kaydımı aç", "Senelik izin al"],
                not_for="Kalan izin gününü göstermez (get_leave_balance). Hastalık, doğum, evlilik ve vefat izinleri için ayrı araçlar vardır.")
 def create_leave_request(start_date: str, end_date: str) -> str:
     """Belirtilen tarihler arasında yıllık izin talebi oluşturur. Format: YYYY-MM-DD"""
@@ -190,7 +190,7 @@ def reply_email(email_id: str, reply_body: str) -> str:
     return f"{email_id} numaralı e-postaya yanıt gönderildi."
 
 @register_tool("mail", ["Gelen maili başka birine ilet", "E-postayı forward et",
-                        "Bu e-postayı ekip arkadaşlarıma yönlendir", "Gelen e-postayı yöneticime ilet"])
+                        "Aldığım bir e-postayı başka bir adrese aktar", "Gelen e-postayı yöneticime ilet"])
 def forward_email(email_id: str, recipient: str) -> str:
     """Mevcut bir e-postayı ekleriyle birlikte başka bir alıcıya yönlendirir (forward)."""
     return f"{email_id} numaralı e-posta {recipient} adresine iletildi."
@@ -283,7 +283,7 @@ def submit_expense_report(amount: float, category: str) -> str:
     """Masraf ve harcama fişi girişi yapar."""
     return f"{category} kategorisinde {amount} TL masraf girişi yapıldı."
 
-@register_tool("finance", ["Maaştan nakit avans talebi oluştur", "Acil nakit ihtiyacı için avans çekmek istiyorum"],
+@register_tool("finance", ["Maaştan nakit avans talebi oluştur", "Acil nakit ihtiyacım için avans alabilir miyim"],
                not_for="Aylık maaş veya bordro sorgulamak için kullanılmaz (get_monthly_payroll).")
 def request_salary_advance(amount: float, reason: str) -> str:
     """Çalışan için maaşından kesilmek üzere nakit avans talebi oluşturur."""
