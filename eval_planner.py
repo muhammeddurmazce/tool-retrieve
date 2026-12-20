@@ -407,6 +407,26 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
                 warnings.append(f"'{e['tool']}' adaylarda yok, yalnızca ajanla eşleşti "
                                 f"({t.task_id} adayları={cands[t.task_id]}) -> araç araması kaçırmış olabilir")
                 break
+    # Planlayıcı alt isteği YANLIŞ AJANA verdiyse beklenen araç o ajanın alanında aranmaz ve
+    # adaylarda çıkmaz; durum "fazla alt istek + eksik işlem" gibi görünür. Eşleşmeyen alt
+    # istek alan filtresi olmadan bir kez daha aranır; beklenen araç orada çıkıyorsa ikisi
+    # eşlenir ve aşağıdaki ajan kontrolü bunu "yanlış ajan" olarak sayar.
+    unmatched_exp = [ei for ei in range(len(expected)) if ei not in exp_to_task]
+    if unmatched_exp:
+        for ti, t in enumerate(tasks):
+            if ti in task_to_exp:
+                continue
+            try:
+                global_res = await orch.retriever.retrieve(t.task_instruction, t.search_queries, domain=None)
+                global_names = [x.name for x in global_res.tools]
+            except Exception:
+                global_names = []
+            ei = next((ei for ei in unmatched_exp if ei not in exp_to_task
+                       and expected[ei]["tool"] in global_names), None)
+            if ei is not None:
+                task_to_exp[ti], exp_to_task[ei] = ei, ti
+                warnings.append(f"'{expected[ei]['tool']}' {t.task_id} ({t.agent_id}) adaylarında yok, "
+                                f"alan filtresiz aramada çıktı -> alt istek yanlış ajana verilmiş")
 
     # Eşleşmeyen alt istekler: tekrar mı, fazla mı?
     for ti, t in enumerate(tasks):
