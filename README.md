@@ -25,6 +25,7 @@
 | `main.py` | Konsoldan 4 örnek senaryo |
 | `eval_retrieval.py` | Araç araması, seçim akışı karşılaştırması ve 18 uçtan uca senaryo |
 | `eval_planner.py` | Planlayıcı test seti |
+| `check_leakage.py` | Ölçüm sızıntısı kontrolü: prompt ve araç örnekleri eval metinleriyle örtüşüyor mu |
 
 ## Kurulum
 
@@ -45,6 +46,8 @@ python eval_retrieval.py --set heldout --compare-selection
 python eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
 python eval_planner.py --set dev --repeat 3
 python eval_planner.py --set heldout --repeat 3
+
+python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 ```
 
 **Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir.
