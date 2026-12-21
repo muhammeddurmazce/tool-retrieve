@@ -219,7 +219,7 @@ class AssistantOrchestrator:
         llm_timeout: float = 60.0,
         pass_user_message: bool = True,
         user_context: str = "mixed",
-        reroute_margin: Optional[float] = 0.05,
+        reroute_margin: Optional[float] = None,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -250,8 +250,11 @@ class AssistantOrchestrator:
         # pass_user_message=False geriye uyumluluk içindir ve "none" demektir.
         # reroute_margin: kendi alanında aday olsa bile, alan dışındaki en iyi aracın skoru
         # kendi alanındaki en iyi skoru bu kadar geçerse istek o aracın alanına yönlendirilir
-        # (planlayıcının yanlış ajan seçimi için). None: kapalı. Eşik dev'de seçilir:
-        # eval_retrieval.py --set dev --reroute-sweep.
+        # (planlayıcının yanlış ajan seçimi için). None: kapalı (varsayılan). Dev'de planlayıcı
+        # 41 mesaj x 3 tekrarda hiç yanlış ajan seçmedi (yönlendirmeyle düzelen: 0; planlayıcı
+        # ifadeleriyle eşik taraması: 342/342 doğru alan), yönlendirme ise doğru seçimi bozdu
+        # (dev #80; çok turlu ölçümde e, g, h). Kod ve seçenek duruyor; açmak için eşik verin
+        # (eski varsayılan 0.05) ve önce eval_retrieval.py --set dev --reroute-sweep ile ölçün.
         self.reroute_margin = reroute_margin
         if user_context not in USER_CONTEXT_MODES:
             raise ValueError(f"user_context şunlardan biri olmalı: {USER_CONTEXT_MODES}")
