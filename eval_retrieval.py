@@ -525,7 +525,8 @@ async def reroute_sweep(items: Sequence[Tuple[str, Optional[str]]]) -> None:
         başka bir yanlış alana gidiyorsa "yanlıştan yanlışa" sayılır.
     Kendi alanında hiç aday yoksa bu kural devreye girmez (mevcut yönlendirme), sayılmaz.
     Not: gerçek akışta arama ifadelerini planlayıcı yazar; burada sorgu metni kullanılır
-    (yaklaşık ölçüm). Yalnızca dev'de koşulur.
+    (yaklaşık ölçüm). Gerçek akış için --sweep-phrases planner (reroute_sweep_planner).
+    Yalnızca dev'de koşulur.
     """
     from assistant import AGENT_DOMAINS, best_foreign_gap
 
@@ -559,6 +560,102 @@ async def reroute_sweep(items: Sequence[Tuple[str, Optional[str]]]) -> None:
         print("  Doğru alandayken en büyük farklar (yanlış ayrılma riski):")
         for gap, q, tool in risky:
             print(f"    {gap:+.3f}  {q!r} -> {tool}")
+
+
+async def reroute_sweep_planner(items: Sequence[Tuple[str, Optional[str]]], repeat: int = 1,
+                                per_query_timeout: float = 90.0) -> None:
+    """
+    Alan dışı skor yönlendirmesi için eşik taraması, gerçek akıştaki girdilerle: her doğru
+    sorgu planlayıcıya verilir (_plan_tasks + _validate_plan) ve her alt isteğin araç araması
+    gerçek akıştaki gibi yapılır (talimat + planlayıcının search_queries ifadeleri, alan =
+    planlayıcının seçtiği ajanın alanı). _route_and_retrieve'deki koşul da aynen uygulanır:
+    hedef alanda aranınca o alanın aracı çıkmazsa yönlendirme olmaz.
+      - planlayıcı doğru alanı seçtiyse: fark >= eşik ise istek doğru alandan YANLIŞLIKLA ayrılır;
+      - yanlış alanı seçtiyse: fark >= eşik ve hedef doğru alansa KURTARILIR, başka bir yanlış
+        alana gidiyorsa "yanlıştan yanlışa".
+    Kendi alanında hiç aday yoksa bu kural devreye girmez (mevcut yönlendirme), sayılmaz.
+    Doğru alan etiketin alanıdır (alternatifler aynı alanda). Planlayıcı hata verdiyse veya
+    reddettiyse alt istek yoktur; ayrıca sayılır. LLM çağırır (sorgu başına bir planlama);
+    eşik (reroute_margin) değiştirilmez, yalnızca ölçülür.
+    """
+    from assistant import AGENT_DOMAINS, AssistantOrchestrator, best_foreign_gap
+
+    orch = AssistantOrchestrator()
+    retriever = orch.retriever
+    pos = [(q, t) for q, t in items if t]
+    stay: List[Tuple[float, str, str, str]] = []           # (fark, sorgu, ifade, gideceği araç)
+    wrong: List[Tuple[float, bool, str, str]] = []          # (fark, doğru alana mı, sorgu, ifade)
+    wrong_no_gap: List[Tuple[str, str]] = []                # yanlış alan, yönlendirme adayı yok
+    failed = rejected = multi = n_tasks = 0
+    print(f"\n### Alan dışı skor yönlendirmesi: eşik taraması, gerçek akış ({len(pos)} doğru sorgu x {repeat}; "
+          f"arama ifadesi = planlayıcının search_queries, alan = planlayıcının seçtiği ajan; "
+          f"mevcut eşik {orch.reroute_margin})", flush=True)
+    for rep_i in range(repeat):
+        for i, (q, t) in enumerate(pos, 1):
+            right = TOOL_DOMAINS.get(t)
+            plan = await _plan_for_query(orch, q)
+            if plan["failed"]:
+                failed += 1
+                print(f"  [{rep_i + 1}/{repeat} {i:>3}/{len(pos)}] PLANLAYICI HATASI {q!r}: {plan['error']}", flush=True)
+                continue
+            if plan["rejected"]:
+                rejected += 1
+                continue
+            multi += int(len(plan["tasks"]) > 1)
+            for task in plan["tasks"]:
+                own = AGENT_DOMAINS.get(task.agent_id)
+                if own is None:
+                    continue
+                phrase = " | ".join(task.search_queries)
+                try:
+                    res = await asyncio.wait_for(
+                        retriever.retrieve(task.task_instruction, task.search_queries, domain=own),
+                        timeout=per_query_timeout)
+                    g = best_foreign_gap(res, own)
+                    moved_ok = False
+                    if g is not None:
+                        moved = await asyncio.wait_for(
+                            retriever.retrieve(task.task_instruction, task.search_queries, domain=g[0]),
+                            timeout=per_query_timeout)
+                        moved_ok = any(TOOL_DOMAINS.get(x.name) == g[0] for x in moved.tools)
+                except Exception as exc:
+                    failed += 1
+                    print(f"  [{rep_i + 1}/{repeat} {i:>3}/{len(pos)}] ARAMA HATASI {q!r}: "
+                          f"{type(exc).__name__}: {exc}"[:200], flush=True)
+                    continue
+                n_tasks += 1
+                if g is None or not moved_ok:
+                    if own != right:
+                        wrong_no_gap.append((q, phrase))
+                    continue
+                g_domain, gap, g_tool = g
+                if own == right:
+                    stay.append((gap, q, phrase, g_tool))
+                else:
+                    wrong.append((gap, g_domain == right, q, phrase))
+                print(f"  [{rep_i + 1}/{repeat} {i:>3}/{len(pos)}] {'doğru alan ' if own == right else 'YANLIŞ alan'} "
+                      f"fark {gap:+.3f} -> {g_tool:<34} {phrase!r}", flush=True)
+
+    n_right = n_tasks - len(wrong) - len(wrong_no_gap)
+    print(f"\n  Alt istek: {n_tasks} (planlayıcı doğru alan: {n_right}, yanlış alan: {len(wrong) + len(wrong_no_gap)}) | "
+          f"planlayıcı hatası/arama hatası: {failed} | planlayıcı reddetti: {rejected} | "
+          f"birden fazla alt istek: {multi}")
+    print(f"  {'eşik':>6}  {'doğru alandan ayrılır':>22}  {'yanlış alandan kurtarılır':>26}  {'yanlıştan yanlışa':>18}")
+    n_wrong = len(wrong) + len(wrong_no_gap)
+    for th in _REROUTE_THRESHOLDS:
+        harm = sum(1 for gap, *_ in stay if gap >= th)
+        rescue = sum(1 for gap, ok, *_ in wrong if gap >= th and ok)
+        sideways = sum(1 for gap, ok, *_ in wrong if gap >= th and not ok)
+        print(f"  {th:>6.2f}  {harm:>15}/{n_right:<6}  {rescue:>19}/{n_wrong:<6}  {sideways:>18}")
+    risky = sorted(stay, reverse=True)[:10]
+    if risky:
+        print("  Planlayıcı doğru alanı seçmişken en büyük farklar (yanlış ayrılma riski):")
+        for gap, q, phrase, tool in risky:
+            print(f"    {gap:+.3f}  {q!r} ifade={phrase!r} -> {tool}")
+    if wrong_no_gap:
+        print("  Planlayıcı yanlış alanı seçti, yönlendirme adayı yok (kurtarılamaz):")
+        for q, phrase in wrong_no_gap[:10]:
+            print(f"    {q!r} ifade={phrase!r}")
 
 
 def _check_needs_info_labels() -> List[str]:
@@ -1839,8 +1936,11 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev",
                         help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (hiç bakılmamış), all")
     parser.add_argument("--reroute-sweep", action="store_true",
-                        help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması "
-                             "(yalnızca embedding, LLM çağrısı yok)")
+                        help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması")
+    parser.add_argument("--sweep-phrases", choices=["query", "planner"], default="query",
+                        help="--reroute-sweep: arama ifadesi. query: sorgu metni, her alanda (yalnızca "
+                             "embedding, LLM yok; yaklaşık). planner: planlayıcının ürettiği ifadeler ve "
+                             "seçtiği alan (gerçek akış; sorgu başına bir planlama, --repeat ile N kez)")
     parser.add_argument("--compare-selection", action="store_true",
                         help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
     parser.add_argument("--top-k", type=int, default=DEFAULT_AGENT_TOP_K,
@@ -1858,7 +1958,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Eski ad: --user-context none ile aynı")
     parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
     parser.add_argument("--repeat", type=int, default=1,
-                        help="--scenarios ile: her senaryoyu N kez çalıştır")
+                        help="--scenarios ile: her senaryoyu N kez çalıştır; "
+                             "--reroute-sweep --sweep-phrases planner ile: her sorguyu N kez planla")
     parser.add_argument("--queries", default=None,
                         help="--set ile (ve --compare-selection): yalnızca seçilen sorgular. Virgülle ayrılmış; "
                              "sayılar setteki sıra numarası ([i/N]), diğerleri sorgu metninde aranır "
@@ -1897,7 +1998,11 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.set != "dev":
             print("--reroute-sweep yalnızca --set dev ile koşulur (eşik heldout'ta seçilmez).")
             return 2
-        await reroute_sweep(_ACTIVE)
+        if args.sweep_phrases == "planner":
+            await reroute_sweep_planner(_ACTIVE, repeat=max(1, args.repeat),
+                                        per_query_timeout=min(args.query_timeout, 90.0))
+        else:
+            await reroute_sweep(_ACTIVE)
         return 0
 
     if args.compare_selection:

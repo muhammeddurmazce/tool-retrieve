@@ -49,6 +49,7 @@ python eval_planner.py --set heldout --repeat 3
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+python eval_retrieval.py --set dev --reroute-sweep --sweep-phrases planner --repeat 3   # yönlendirme eşiği, planlayıcının ifadeleriyle
 python eval_retrieval.py --scenarios --user-context quote           # ajan yalnızca alıntıları görür (atıf için tüm mesaj yok)
 python eval_retrieval.py --scenarios --user-context full            # ajan alıntı yerine tüm mesajı görür
 python eval_retrieval.py --scenarios --user-context none            # ajan yalnızca talimatı görür (alt sınır)
