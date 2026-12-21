@@ -294,7 +294,8 @@ Planlama Kuralları:
    isteğidir. Bir sorun bildirimi için yalnızca sorunu doğrudan çözen tek işlemi planla; olası ek
    işlemleri ekleme. Bir cümle başka bir işlemin gerekçesi veya ayrıntısıysa (ör. "kızımın okulunda
    yıl sonu gösterisi var, yarım günlük izin gir" -> yalnızca izin talebi) ondan ayrı bir işlem çıkarma;
-   "faydalı olur" diye kendiliğinden ek işlem ekleme.
+   "faydalı olur" diye kendiliğinden ek işlem ekleme. Tek bir talimata da kullanıcının istemediği ek
+   işlem ekleme.
 6. SOHBET KONTROLÜ: Mesaj sadece "Merhaba", "Neler yapabilirsin?" gibi araç gerektirmeyen bir ifadeyse `needs_agents=False` ve `tasks=[]` döndür.
    Bir sistem işlemi isteği, ayrıntısı (tarih, alıcı, tutar, numara vb.) hiç verilmemiş olsa da
    sohbet DEĞİLDİR (ör. "evrak imha kutusu talep etmek istiyorum"): onu alt istek olarak planla;
