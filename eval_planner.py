@@ -96,6 +96,10 @@ def _tr_month(iso: str) -> str:
 #     after    : bu işlemin sonucunu kullandığı işlemlerin araçları (depends_on zorunlu)
 #     cond     : True ise şartlı işlem (condition dolu olmalı)
 #     contains : talimatta AYNEN geçmesi gereken değerler (büyük/küçük harf duyarsız)
+#     alt      : alternatif kabul edilen araçlar (eval_retrieval.ALTERNATIVES ile aynı kural:
+#                makul bir çalışanın veya yardım masasının ikisini de doğru kabul edeceği
+#                durumlar; aynı alanda ve kullanıcının istemediği bir yazma değil). Kural iki
+#                sete de metne bakılarak uygulandı (2026-12-21); şu an alternatifli işlem yok.
 #   chat=True : sohbet mesajı (needs_agents=False, alt istek yok)
 #   actions=[] ve chat yok: tamamen kapsam dışı (alt istek yok)
 # ---------------------------------------------------------------------------
@@ -333,6 +337,16 @@ def _agent_of_tool(tool: str) -> str:
     return f"{TOOL_DOMAINS[tool]}_agent"
 
 
+def _accepted(action: dict) -> List[str]:
+    """Bir beklenen işlem için doğru sayılan araçlar: birincil araç + alternatifler."""
+    return [action["tool"]] + list(action.get("alt", []))
+
+
+def _first_rank(action: dict, cands: List[str]) -> Optional[int]:
+    ranks = [cands.index(t) for t in _accepted(action) if t in cands]
+    return min(ranks) if ranks else None
+
+
 @dataclass
 class PlanEval:
     query: str
@@ -401,8 +415,8 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
     # Eşleştirme: bire bir atama; önce eşleşme sayısını en çoklar, eşitlikte
     # adaylardaki sıraların toplamını en aza indirir. (Açgözlü eşleştirme,
     # aynı aracın iki alt istekte de ilk sırada çıktığı durumda yanlış eşliyordu.)
-    ranks = [{ei: cands[t.task_id].index(e["tool"]) for ei, e in enumerate(expected)
-              if e["tool"] in cands[t.task_id]} for t in tasks]
+    ranks = [{ei: _first_rank(e, cands[t.task_id]) for ei, e in enumerate(expected)
+              if _first_rank(e, cands[t.task_id]) is not None} for t in tasks]
     best: Tuple[int, int, Dict[int, int]] = (0, 0, {})
 
     def search(ti: int, used: Set[int], cur: Dict[int, int], score: int) -> None:
@@ -448,7 +462,7 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
             except Exception:
                 global_names = []
             ei = next((ei for ei in unmatched_exp if ei not in exp_to_task
-                       and expected[ei]["tool"] in global_names), None)
+                       and any(x in global_names for x in _accepted(expected[ei]))), None)
             if ei is not None:
                 task_to_exp[ti], exp_to_task[ei] = ei, ti
                 warnings.append(f"'{expected[ei]['tool']}' {t.task_id} ({t.agent_id}) adaylarında yok, "
@@ -458,7 +472,8 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
     for ti, t in enumerate(tasks):
         if ti in task_to_exp:
             continue
-        dup_of = next((expected[ei]["tool"] for ei in exp_to_task if expected[ei]["tool"] in cands[t.task_id][:1]), None)
+        dup_of = next((expected[ei]["tool"] for ei in exp_to_task
+                       if any(x in cands[t.task_id][:1] for x in _accepted(expected[ei]))), None)
         if dup_of:
             c["duplicate"] += 1
             if dup_of not in READ_ONLY_TOOLS:
@@ -609,10 +624,15 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
         for i, it in chosen:
             print(f"  #{i:<3} {it['q'][:100]}")
         items = [it for _, it in chosen]
-    unknown = {a["tool"] for it in items for a in it["actions"] if a["tool"] not in ALL_TOOLS}
+    unknown = {x for it in items for a in it["actions"] for x in _accepted(a) if x not in ALL_TOOLS}
     unknown |= {p for it in items for a in it["actions"] for p in a.get("after", []) if p not in ALL_TOOLS}
     if unknown:
         print(f"Veri setinde bilinmeyen araçlar: {unknown}")
+        return False
+    cross = [(a["tool"], x) for it in items for a in it["actions"] for x in a.get("alt", [])
+             if TOOL_DOMAINS[x] != TOOL_DOMAINS[a["tool"]]]
+    if cross:
+        print(f"Alternatif araç birincil araçla aynı alanda olmalı: {cross}")
         return False
 
     orch = AssistantOrchestrator(user_context=user_context)
