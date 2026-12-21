@@ -99,6 +99,11 @@ class ToolSearchHit:
     fused: float = 0.0           # hibrit modda RRF skoru
 
 
+# Ajan modunda alt sorgu başına ajana bağlanan aday sayısı. Dev'de 3 -> 4: forward_email
+# gibi 4. sıradaki doğru araçlar da bağlanıyor; yanlış araç/yanlış yazma artmadı.
+DEFAULT_AGENT_TOP_K = 4
+
+
 @dataclass
 class QueryResolution:
     """Bir alt sorgunun nasıl çözüldüğü (izleme ve eval için)."""
@@ -254,7 +259,7 @@ class DomainToolRetriever:
         reranker_timeout: float = 15.0,
         reranker_mode: str = "text",
         selection_mode: str = "agent",
-        agent_top_k: int = 3,
+        agent_top_k: int = DEFAULT_AGENT_TOP_K,
         rrf_k: int = 60,
         bm25_top_n: int = 2,
         query_instruction: Optional[str] = DEFAULT_QUERY_INSTRUCTION,

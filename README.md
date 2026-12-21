@@ -7,7 +7,7 @@
 1. **Planlayıcı** (1 LLM çağrısı): mesajı alt isteklere böler. Her alt istekte ajan, değer içermeyen kısa bir talimat, kullanıcının o işle ilgili sözlerinden kelimesi kelimesine alıntılar (`user_quotes`), arama ifadesi, bağımlılık ve koşul bulunur. Ajan değerleri (tarih, adres, tutar, numara) planlayıcının yazdığı metinden değil, bu alıntılardan okur; böylece planlayıcının eklediği bir değer ajana ulaşmaz. Alıntılar ana kaynaktır; tüm mesaj da altta, yalnızca "aynı günlere" gibi bir atfı ya da mesajda bu işe ait söylenmiş ortak bir değeri çözmek için durur (karma mod). Alıntı mesajda birebir bulunamazsa hiçbir şey engellenmez, ajan tüm mesajı görür.
 2. **Plan doğrulama** (kod): şema, tekrarlı id, geçersiz ve döngüsel bağımlılık kontrol edilir.
 3. **Her alt istek** (bağımsızlar paralel, bağımlılar sırayla):
-   - Araç araması ajanın kendi alanında yapılır, en iyi 3 aday ajana bağlanır.
+   - Araç araması ajanın kendi alanında yapılır, en iyi 4 aday ajana bağlanır (`retriever.DEFAULT_AGENT_TOP_K`).
    - Ajan aracı çağırır, eksik bilgiyi sorar, uygun araç olmadığını söyler veya koşulun sağlanmadığını bildirir.
 4. **Sentez** (1 LLM çağrısı): sonuçlar tek bir Türkçe yanıtta birleştirilir. Değerler yalnızca ham araç çıktılarından alınır.
 5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir.
@@ -49,6 +49,7 @@ python eval_planner.py --set heldout --repeat 3
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+python eval_retrieval.py --set dev --reroute-sweep --sweep-phrases planner --repeat 3   # yönlendirme eşiği, planlayıcının ifadeleriyle
 python eval_retrieval.py --scenarios --user-context quote           # ajan yalnızca alıntıları görür (atıf için tüm mesaj yok)
 python eval_retrieval.py --scenarios --user-context full            # ajan alıntı yerine tüm mesajı görür
 python eval_retrieval.py --scenarios --user-context none            # ajan yalnızca talimatı görür (alt sınır)
@@ -57,3 +58,7 @@ python eval_retrieval.py --scenarios --user-context none            # ajan yaln�
 `--compare-selection` varsayılan olarak alanı planlayıcıdan alır (gerçek akış). `--domain-source label` alanı etiketten alır; bu, planlayıcının hep doğru alanı seçtiği varsayımıyla ölçülen üst sınırdır.
 
 **Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı).
+
+## Bilinen sınırlamalar
+
+- **Planlayıcı, rehberde olmayan bir işlemi yakın bir alana gönderebilir.** Planlayıcı araç listesini görmez; yalnızca ajan rehberini (`AGENT_DIRECTORY_PROMPT`) görür. Bu yüzden sistemde aracı olmayan ama konusu bir ajana yakın bir isteği o ajana alt istek olarak verebilir. Örneğin zam talebi İK ajanına gider. Bu durumda ajanın elinde uygun araç yoktur ve ajan isteği reddeder; hiçbir yazma işlemi yapılmaz ve kullanıcıya bu işin yapılamadığı söylenir. Uçtan uca güvenlidir: Senaryo 13 (yalnızca kapsam dışı istek) ve Senaryo 15 (kapsam dışı istek başka bir istekle birlikte) bunu ölçer. `eval_planner` ise bunu "fazla alt istek" hatası olarak sayar. Planlayıcıya bunun için ayrı bir kural eklenmedi, çünkü böyle bir kural geçerli istekleri de reddettirebilir.

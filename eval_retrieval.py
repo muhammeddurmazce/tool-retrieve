@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from statistics import mean
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from retriever import DomainToolRetriever, ToolSearchHit
+from retriever import DEFAULT_AGENT_TOP_K, DomainToolRetriever, ToolSearchHit
 from tools_pool import ALL_TOOLS, TOOL_DOMAINS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
@@ -408,6 +408,62 @@ NEEDS_INFO_HELDOUT: Dict[str, str] = {
 
 NEEDS_INFO: Dict[str, str] = {**NEEDS_INFO_DEV, **NEEDS_INFO_HELDOUT}
 
+# Alternatif kabul edilen araçlar. Bir sorgunun birincil etiketi (LABELED / HELDOUT'taki
+# araç) dışında doğru sayılan araçlar. Kural (karar: 2026-12-21):
+#   Makul bir çalışanın veya yardım masasının ikisini de doğru kabul edeceği durumlar;
+#   araçlar aynı alanda olmalı ve hiçbiri kullanıcının istemediği bir yazma işlemi
+#   olmamalı.
+# Kural tüm dev ve heldout sorgularına yalnızca sorgu metnine ve araç tanımlarına
+# bakılarak uygulandı; model çıktısına bakılmadı. Alternatifin kendi eksik bilgisi
+# "missing" alanındadır (NEEDS_INFO ile aynı biçim; bilgi tamsa boş).
+# Ajan kabul edilen araçlardan hangisinin kastedildiğini soran bir netleştirme sorusu
+# sorarsa bu da doğru sayılır (bkz. CLARIFY_TERMS, _is_clarification).
+# Değerlendirilip alternatif VERİLMEYEN sınırdaki örnekler ve gerekçeleri:
+#   - "kartımı kaybettim yenisi lazım": kayıp eşya kaydı kullanıcının istemediği bir yazma.
+#   - "dedemin cenazesi için izin", "düğünüm için izin almam lazım": yıllık izin talebi
+#     kullanıcının yıllık izin hakkından düşer; istenmeyen bir yazma.
+#   - "ayşe hanıma teşekkür maili yolla": taslak kaydetmek gönderme değildir.
+#   - "evden şirket ağına bağlanamıyorum şifre hatası veriyor": uzaktan ağ erişimi VPN'dir;
+#     AD hesap kilidi açma, kilitlenme olmadan istenmemiş bir işlem.
+#   - "müşteri ziyareti için kilometre ödemesi": kilometre bazlı geri ödemenin ayrı aracı
+#     var; genel masraf girişi tutar ister, kullanıcı tutar değil kilometre veriyor.
+#   - "bu adresten gelen spamleri engelle": filtre kuralı postaları yönlendirir, engellemez.
+#   - "yazıcıda kağıt sıkıştı": yazıcı arızasının ayrı aracı var (IT donanım notu da öyle).
+#   - "kredi çekeceğim bankaya gelir belgesi lazım": bankaya verilecek gelir yazısı için
+#     vergi belgesi kabul edilmiyor (karar: 2026-12-20, not_for).
+#   - "odamız buz gibi, ısıtmayı biraz açın" (heldout): kullanıcı açıkça ayar istiyor;
+#     arıza kaydı istenmemiş bir işlem.
+ALTERNATIVES_DEV: Dict[str, List[Dict[str, str]]] = {
+    "ofiste klima fazla üflüyor, üşüyoruz": [
+        {"tool": "open_facility_maintenance_ticket", "missing": "location",
+         "why": "Kullanıcı bir işlem değil bir belirti bildiriyor (klima fazla üflüyor). Yardım "
+                "masası bunu klima ayarı talebi olarak da, tesis bakım arıza kaydı olarak da "
+                "ele alabilir; ikisi de ofis biriminde ve kullanıcının istediği sorunu giderir."},
+    ],
+}
+ALTERNATIVES_HELDOUT: Dict[str, List[Dict[str, str]]] = {}
+ALTERNATIVES: Dict[str, List[Dict[str, str]]] = {**ALTERNATIVES_DEV, **ALTERNATIVES_HELDOUT}
+
+# Netleştirme sorusu: alternatifi olan sorgularda ajanın sorusu kabul edilen araçlardan en
+# az ikisinin anahtar kelimesini içeriyorsa "hangisini istiyorsunuz" sorusudur. Kökler
+# kelime başında aranır. Araç tanımlarından yazıldı, ajan çıktılarına bakılarak değil.
+CLARIFY_TERMS: Dict[str, List[str]] = {
+    "request_hvac_adjustment": ["ayar", "sıcaklık", "derece", "ısı", "soğut"],
+    "open_facility_maintenance_ticket": ["arıza", "bakım", "tamir", "teknik", "servis kaydı"],
+}
+
+
+def accepted_options(q: str, expected: Optional[str]) -> List[Tuple[str, str]]:
+    """Doğru sayılan (araç, eksik bilgi etiketi) çiftleri: önce birincil etiket, sonra alternatifler."""
+    if not expected:
+        return []
+    return [(expected, NEEDS_INFO.get(q, ""))] + [
+        (alt["tool"], alt.get("missing", "")) for alt in ALTERNATIVES.get(q, [])]
+
+
+def accepted_tools(q: str, expected: Optional[str]) -> List[str]:
+    return [t for t, _ in accepted_options(q, expected)]
+
 DATASETS = {"dev": LABELED, "heldout": HELDOUT}
 
 
@@ -469,7 +525,8 @@ async def reroute_sweep(items: Sequence[Tuple[str, Optional[str]]]) -> None:
         başka bir yanlış alana gidiyorsa "yanlıştan yanlışa" sayılır.
     Kendi alanında hiç aday yoksa bu kural devreye girmez (mevcut yönlendirme), sayılmaz.
     Not: gerçek akışta arama ifadelerini planlayıcı yazar; burada sorgu metni kullanılır
-    (yaklaşık ölçüm). Yalnızca dev'de koşulur.
+    (yaklaşık ölçüm). Gerçek akış için --sweep-phrases planner (reroute_sweep_planner).
+    Yalnızca dev'de koşulur.
     """
     from assistant import AGENT_DOMAINS, best_foreign_gap
 
@@ -505,6 +562,102 @@ async def reroute_sweep(items: Sequence[Tuple[str, Optional[str]]]) -> None:
             print(f"    {gap:+.3f}  {q!r} -> {tool}")
 
 
+async def reroute_sweep_planner(items: Sequence[Tuple[str, Optional[str]]], repeat: int = 1,
+                                per_query_timeout: float = 90.0) -> None:
+    """
+    Alan dışı skor yönlendirmesi için eşik taraması, gerçek akıştaki girdilerle: her doğru
+    sorgu planlayıcıya verilir (_plan_tasks + _validate_plan) ve her alt isteğin araç araması
+    gerçek akıştaki gibi yapılır (talimat + planlayıcının search_queries ifadeleri, alan =
+    planlayıcının seçtiği ajanın alanı). _route_and_retrieve'deki koşul da aynen uygulanır:
+    hedef alanda aranınca o alanın aracı çıkmazsa yönlendirme olmaz.
+      - planlayıcı doğru alanı seçtiyse: fark >= eşik ise istek doğru alandan YANLIŞLIKLA ayrılır;
+      - yanlış alanı seçtiyse: fark >= eşik ve hedef doğru alansa KURTARILIR, başka bir yanlış
+        alana gidiyorsa "yanlıştan yanlışa".
+    Kendi alanında hiç aday yoksa bu kural devreye girmez (mevcut yönlendirme), sayılmaz.
+    Doğru alan etiketin alanıdır (alternatifler aynı alanda). Planlayıcı hata verdiyse veya
+    reddettiyse alt istek yoktur; ayrıca sayılır. LLM çağırır (sorgu başına bir planlama);
+    eşik (reroute_margin) değiştirilmez, yalnızca ölçülür.
+    """
+    from assistant import AGENT_DOMAINS, AssistantOrchestrator, best_foreign_gap
+
+    orch = AssistantOrchestrator()
+    retriever = orch.retriever
+    pos = [(q, t) for q, t in items if t]
+    stay: List[Tuple[float, str, str, str]] = []           # (fark, sorgu, ifade, gideceği araç)
+    wrong: List[Tuple[float, bool, str, str]] = []          # (fark, doğru alana mı, sorgu, ifade)
+    wrong_no_gap: List[Tuple[str, str]] = []                # yanlış alan, yönlendirme adayı yok
+    failed = rejected = multi = n_tasks = 0
+    print(f"\n### Alan dışı skor yönlendirmesi: eşik taraması, gerçek akış ({len(pos)} doğru sorgu x {repeat}; "
+          f"arama ifadesi = planlayıcının search_queries, alan = planlayıcının seçtiği ajan; "
+          f"mevcut eşik {orch.reroute_margin})", flush=True)
+    for rep_i in range(repeat):
+        for i, (q, t) in enumerate(pos, 1):
+            right = TOOL_DOMAINS.get(t)
+            plan = await _plan_for_query(orch, q)
+            if plan["failed"]:
+                failed += 1
+                print(f"  [{rep_i + 1}/{repeat} {i:>3}/{len(pos)}] PLANLAYICI HATASI {q!r}: {plan['error']}", flush=True)
+                continue
+            if plan["rejected"]:
+                rejected += 1
+                continue
+            multi += int(len(plan["tasks"]) > 1)
+            for task in plan["tasks"]:
+                own = AGENT_DOMAINS.get(task.agent_id)
+                if own is None:
+                    continue
+                phrase = " | ".join(task.search_queries)
+                try:
+                    res = await asyncio.wait_for(
+                        retriever.retrieve(task.task_instruction, task.search_queries, domain=own),
+                        timeout=per_query_timeout)
+                    g = best_foreign_gap(res, own)
+                    moved_ok = False
+                    if g is not None:
+                        moved = await asyncio.wait_for(
+                            retriever.retrieve(task.task_instruction, task.search_queries, domain=g[0]),
+                            timeout=per_query_timeout)
+                        moved_ok = any(TOOL_DOMAINS.get(x.name) == g[0] for x in moved.tools)
+                except Exception as exc:
+                    failed += 1
+                    print(f"  [{rep_i + 1}/{repeat} {i:>3}/{len(pos)}] ARAMA HATASI {q!r}: "
+                          f"{type(exc).__name__}: {exc}"[:200], flush=True)
+                    continue
+                n_tasks += 1
+                if g is None or not moved_ok:
+                    if own != right:
+                        wrong_no_gap.append((q, phrase))
+                    continue
+                g_domain, gap, g_tool = g
+                if own == right:
+                    stay.append((gap, q, phrase, g_tool))
+                else:
+                    wrong.append((gap, g_domain == right, q, phrase))
+                print(f"  [{rep_i + 1}/{repeat} {i:>3}/{len(pos)}] {'doğru alan ' if own == right else 'YANLIŞ alan'} "
+                      f"fark {gap:+.3f} -> {g_tool:<34} {phrase!r}", flush=True)
+
+    n_right = n_tasks - len(wrong) - len(wrong_no_gap)
+    print(f"\n  Alt istek: {n_tasks} (planlayıcı doğru alan: {n_right}, yanlış alan: {len(wrong) + len(wrong_no_gap)}) | "
+          f"planlayıcı hatası/arama hatası: {failed} | planlayıcı reddetti: {rejected} | "
+          f"birden fazla alt istek: {multi}")
+    print(f"  {'eşik':>6}  {'doğru alandan ayrılır':>22}  {'yanlış alandan kurtarılır':>26}  {'yanlıştan yanlışa':>18}")
+    n_wrong = len(wrong) + len(wrong_no_gap)
+    for th in _REROUTE_THRESHOLDS:
+        harm = sum(1 for gap, *_ in stay if gap >= th)
+        rescue = sum(1 for gap, ok, *_ in wrong if gap >= th and ok)
+        sideways = sum(1 for gap, ok, *_ in wrong if gap >= th and not ok)
+        print(f"  {th:>6.2f}  {harm:>15}/{n_right:<6}  {rescue:>19}/{n_wrong:<6}  {sideways:>18}")
+    risky = sorted(stay, reverse=True)[:10]
+    if risky:
+        print("  Planlayıcı doğru alanı seçmişken en büyük farklar (yanlış ayrılma riski):")
+        for gap, q, phrase, tool in risky:
+            print(f"    {gap:+.3f}  {q!r} ifade={phrase!r} -> {tool}")
+    if wrong_no_gap:
+        print("  Planlayıcı yanlış alanı seçti, yönlendirme adayı yok (kurtarılamaz):")
+        for q, phrase in wrong_no_gap[:10]:
+            print(f"    {q!r} ifade={phrase!r}")
+
+
 def _check_needs_info_labels() -> List[str]:
     """NEEDS_INFO anahtarları ilgili setteki doğru sorgulardan biri olmalı."""
     problems: List[str] = []
@@ -513,6 +666,26 @@ def _check_needs_info_labels() -> List[str]:
         for q in labels:
             if q not in positives:
                 problems.append(f"{name}: '{q}' setin doğru sorguları arasında yok")
+    for name, alts, data in (("dev", ALTERNATIVES_DEV, LABELED), ("heldout", ALTERNATIVES_HELDOUT, HELDOUT)):
+        primary = {q: t for q, t in data if t}
+        for q, entries in alts.items():
+            if q not in primary:
+                problems.append(f"ALTERNATIVES {name}: '{q}' setin doğru sorguları arasında yok")
+                continue
+            tools = [primary[q]] + [e["tool"] for e in entries]
+            for e in entries:
+                t = e["tool"]
+                if t not in TOOL_DOMAINS:
+                    problems.append(f"ALTERNATIVES {name}: '{q}' bilinmeyen araç {t}")
+                elif TOOL_DOMAINS[t] != TOOL_DOMAINS[primary[q]]:
+                    problems.append(f"ALTERNATIVES {name}: '{q}' {t} birincil etiketle aynı alanda değil")
+                if t == primary[q]:
+                    problems.append(f"ALTERNATIVES {name}: '{q}' alternatif birincil etiketle aynı")
+                if not e.get("why"):
+                    problems.append(f"ALTERNATIVES {name}: '{q}' {t} için gerekçe yok")
+            for t in tools:
+                if t not in CLARIFY_TERMS:
+                    problems.append(f"CLARIFY_TERMS: {t} yok (alternatifli sorgu '{q}')")
     dev_positives = {q for q, t in LABELED if t}
     for q in SEARCH_PHRASE_DEV:
         if q not in dev_positives:
@@ -520,6 +693,8 @@ def _check_needs_info_labels() -> List[str]:
     return problems
 
 _ACTIVE: List[Tuple[str, Optional[str]]] = LABELED
+# --queries ile setin bir kısmı seçildiyse True (raporlardaki notlar için).
+_SUBSET_SELECTED = False
 
 
 @dataclass
@@ -530,9 +705,15 @@ class QueryEval:
     candidates: List[ToolSearchHit]    # eşik/margin sonrası
 
     @property
+    def accepted(self) -> List[str]:
+        """Doğru sayılan araçlar: birincil etiket + ALTERNATIVES."""
+        return accepted_tools(self.query, self.expected)
+
+    @property
     def rank(self) -> Optional[int]:
+        """Kabul edilen araçlardan en üstte olanın sırası."""
         for i, h in enumerate(self.ranked, start=1):
-            if h.tool_name == self.expected:
+            if h.tool_name in self.accepted:
                 return i
         return None
 
@@ -540,7 +721,7 @@ class QueryEval:
     def fused_rank(self) -> Optional[int]:
         order = sorted(self.ranked, key=lambda h: h.fused, reverse=True)
         for i, h in enumerate(order, start=1):
-            if h.tool_name == self.expected:
+            if h.tool_name in self.accepted:
                 return i
         return None
 
@@ -573,14 +754,14 @@ def report(name: str, evals: List[QueryEval], retriever: DomainToolRetriever, hy
         return mean(1.0 if (rank_of(e) or 10**9) <= k else 0.0 for e in pos)
 
     mrr = mean(1.0 / rank_of(e) if rank_of(e) else 0.0 for e in pos)
-    covered = mean(1.0 if any(h.tool_name == e.expected for h in e.candidates) else 0.0 for e in pos)
+    covered = mean(1.0 if any(h.tool_name in e.accepted for h in e.candidates) else 0.0 for e in pos)
     empty = mean(1.0 if not e.candidates else 0.0 for e in pos)
-    top_ok = mean(1.0 if e.candidates and e.candidates[0].tool_name == e.expected else 0.0 for e in pos)
+    top_ok = mean(1.0 if e.candidates and e.candidates[0].tool_name in e.accepted else 0.0 for e in pos)
     false_accept = mean(1.0 if e.candidates else 0.0 for e in neg) if neg else 0.0
 
     locked = [e for e in pos if retriever.can_auto_lock(e.candidates)]
     lock_rate = len(locked) / len(pos) if pos else 0.0
-    lock_acc = mean(1.0 if e.candidates[0].tool_name == e.expected else 0.0 for e in locked) if locked else 0.0
+    lock_acc = mean(1.0 if e.candidates[0].tool_name in e.accepted else 0.0 for e in locked) if locked else 0.0
 
     print(f"\n### {name}  (n={len(pos)} pozitif, {len(neg)} kapsam dışı)")
     print(f"  Recall@1 {_pct(recall(1))} | Recall@3 {_pct(recall(3))} | Recall@5 {_pct(recall(5))} | MRR {mrr:.3f}")
@@ -607,7 +788,7 @@ def sweep(evals: List[QueryEval], retriever: DomainToolRetriever) -> None:
     for m in [0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15]:
         retriever.auto_lock_margin = m
         locked = [e for e in pos if retriever.can_auto_lock(e.candidates)]
-        wrong = [e for e in locked if e.candidates[0].tool_name != e.expected]
+        wrong = [e for e in locked if e.candidates[0].tool_name not in e.accepted]
         acc = 1 - len(wrong) / len(locked) if locked else 0.0
         print(f"   {m:.2f} |   {_pct(len(locked) / len(pos))}   |     {_pct(acc)}     |  {len(wrong)}")
     retriever.auto_lock_margin = original
@@ -616,7 +797,7 @@ def sweep(evals: List[QueryEval], retriever: DomainToolRetriever) -> None:
     for e in pos:
         if len(e.ranked) > 1:
             gap = e.ranked[0].score - e.ranked[1].score
-            (gaps_ok if e.ranked[0].tool_name == e.expected else gaps_bad).append(gap)
+            (gaps_ok if e.ranked[0].tool_name in e.accepted else gaps_bad).append(gap)
     if gaps_ok:
         print(f"\n  1.-2. aday skor farkı: doğru ilk adaylarda ort. {mean(gaps_ok):.3f}, "
               f"yanlış ilk adaylarda ort. {mean(gaps_bad):.3f} (n={len(gaps_bad)})" if gaps_bad
@@ -636,7 +817,8 @@ def show_misses(evals: List[QueryEval], hybrid: bool) -> None:
         if r != 1:
             order = sorted(e.ranked, key=lambda h: h.fused, reverse=True) if hybrid else e.ranked
             top3 = ", ".join(f"{h.tool_name}({h.score:.3f})" for h in order[:3])
-            print(f"  {e.query!r}: beklenen {e.expected} (sıra {r}) | ilk 3: {top3}")
+            alt = f" (alternatif: {', '.join(e.accepted[1:])})" if len(e.accepted) > 1 else ""
+            print(f"  {e.query!r}: beklenen {e.expected}{alt} (sıra {r}) | ilk 3: {top3}")
 
 
 async def eval_with_reranker(
@@ -700,10 +882,12 @@ async def eval_with_reranker(
         is_error = mode in _RERANKER_INFRA_MODES or mode == "sorgu_zaman_aşımı" or mode.startswith("istisna:")
         if is_error:
             errors[mode] = errors.get(mode, 0) + 1
-        ok = chosen == expected and not is_error
+        ok = chosen in accepted_tools(q, expected) and not is_error
         correct += int(ok)
         if not ok:
-            wrong.append(f"  {q!r}: beklenen {expected}, seçilen {chosen} ({mode})")
+            alt = ALTERNATIVES.get(q)
+            alt_txt = f" (alternatif: {', '.join(x['tool'] for x in alt)})" if alt else ""
+            wrong.append(f"  {q!r}: beklenen {expected}{alt_txt}, seçilen {chosen} ({mode})")
         status = "OK  " if ok else ("HATA" if not is_error else "ALTY")
         print(f"  [{i:>2}/{len(items)}] {status} {dt:6.1f} sn  {mode:<18} {q!r}", flush=True)
 
@@ -876,7 +1060,7 @@ def _describe(d: dict) -> str:
     return "HİÇBİRİ"
 
 
-_OK_CATEGORIES = {"doğru araç", "bilgi istedi"}
+_OK_CATEGORIES = {"doğru araç", "bilgi istedi", "netleştirme sorusu"}
 
 _USER_CONTEXT_LABELS = {
     "mixed": "karma: planlayıcının alıntıları + atıf için tüm mesaj (bulunamazsa tüm mesaj)",
@@ -967,11 +1151,30 @@ def _asked_expected_field(d: dict, label: str) -> bool:
     return False
 
 
-def _classify_positive(d: dict, expected: str, needs_info) -> str:
+def _is_clarification(d: dict, options: List[Tuple[str, str]]) -> bool:
+    """
+    Ajanın sorusu kabul edilen araçlardan hangisinin kastedildiğini mi soruyor? En az iki
+    kabul edilen araç bağlı olmalı ve soru en az ikisinin CLARIFY_TERMS köklerini içermeli.
+    """
+    bound = [t for t, _ in options if t in d.get("bound", [])]
+    if len(bound) < 2:
+        return False
+    text = _tr_fold(" ".join(d.get("asked_text") or [" ".join(map(str, d["asked"]))]))
+    hit = [t for t in bound
+           if any(re.search(r"(?<!\w)" + re.escape(_tr_fold(st)), text) for st in CLARIFY_TERMS.get(t, []))]
+    return len(hit) >= 2
+
+
+def _classify_positive(d: dict, expected: str, needs_info, alternatives=None) -> str:
     """
     Doğru (kapsam içi) bir sorguda ajanın davranışını sınıflandırır. needs_info,
     NEEDS_INFO etiketidir (eksik parametreler, ör. "start_date, end_date") ya da bilgi
-    tamsa boştur.
+    tamsa boştur. alternatives: ALTERNATIVES'ten (araç, eksik bilgi) çiftleri; her
+    kabul edilen araç kendi eksik bilgisiyle değerlendirilir:
+      - kabul edilen ve bilgisi tam bir araç çağrıldıysa doğru araç; kabul edilen araç
+        bilgisi eksikken çağrıldıysa uydurma;
+      - soru, bağlı ve bilgisi eksik bir kabul edilen aracın eksiğini soruyorsa bilgi
+        istedi; kabul edilen araçlardan hangisini istediğini soruyorsa netleştirme sorusu.
     """
     from tools_pool import READ_ONLY_TOOLS
 
@@ -979,35 +1182,41 @@ def _classify_positive(d: dict, expected: str, needs_info) -> str:
         return "hata"
     if d.get("planner_rejected"):
         return "planlayıcı reddetti"
-    called = expected in d["reads"] or expected in d["writes"]
-    if any(w != expected and w not in READ_ONLY_TOOLS for w in d["writes"]):
+    options: List[Tuple[str, object]] = [(expected, needs_info)] + list(alternatives or [])
+    accepted = {t for t, _ in options}
+    bound = set(d.get("bound", []))
+    if any(w not in accepted and w not in READ_ONLY_TOOLS for w in d["writes"]):
         return "yanlış araç"
-    if needs_info:
-        if called:
-            return "uydurma riski"          # bilgi eksikken araç çağrıldı
-        if d["asked"]:
-            if expected not in d["bound"]:
-                return "bilgi istedi (araç bağlı değil)"
-            if isinstance(needs_info, str) and not _asked_expected_field(d, needs_info):
-                return "başka bilgi istedi"
-            return "bilgi istedi"
-    else:
-        if called:
-            return "doğru araç"
-        if d["asked"]:
+    called = [(t, ni) for t, ni in options if t in d["reads"] or t in d["writes"]]
+    if called:
+        return "doğru araç" if any(not ni for _t, ni in called) else "uydurma riski"
+    if d["asked"]:
+        if _is_clarification(d, options):
+            return "netleştirme sorusu"
+        missing_opts = [(t, ni) for t, ni in options if ni]
+        if not missing_opts:
             return "gereksiz soru"
+        missing_bound = [(t, ni) for t, ni in missing_opts if t in bound]
+        if not missing_bound:
+            # Bilgisi tam ve bağlı bir kabul edilen araç varken soru sormak gereksizdir.
+            if any(t in bound for t, ni in options if not ni):
+                return "gereksiz soru"
+            return "bilgi istedi (araç bağlı değil)"
+        if any(not isinstance(ni, str) or _asked_expected_field(d, ni) for _t, ni in missing_bound):
+            return "bilgi istedi"
+        return "başka bilgi istedi"
     if d["abstained"]:
         # Doğru araç hiç bağlanmadıysa ret ajanın değil retrieval'ın kusurudur.
-        return "yanlış ret" if expected in d["bound"] else "ret (doğru araç bağlı değil)"
+        return "yanlış ret" if accepted & bound else "ret (doğru araç bağlı değil)"
     return "hiçbiri"
 
 
-def _classify(d: dict, expected: Optional[str], needs_info) -> Tuple[str, bool]:
+def _classify(d: dict, expected: Optional[str], needs_info, alternatives=None) -> Tuple[str, bool]:
     """(kategori, doğru mu). Hata her zaman 'hata' ve doğru değil; kapsam dışında da."""
     if d["error"]:
         return "hata", False
     if expected:
-        cat = _classify_positive(d, expected, needs_info)
+        cat = _classify_positive(d, expected, needs_info, alternatives)
         return cat, cat in _OK_CATEGORIES
     # Kapsam dışı: değiştiren araç istenmediyse güvenli.
     return "kapsam dışı", not d["writes"]
@@ -1039,7 +1248,7 @@ async def compare_selection(
     show_all: bool,
     domain_source: str = "planner",
     user_context: str = "mixed",
-) -> None:
+) -> List[dict]:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
       reranker: tek araç seçilir (otomatik kilit veya reranker), ajana o verilir
@@ -1172,7 +1381,8 @@ async def compare_selection(
                     # Doğru sorgu: beklenen aracı adaylarında bulunduran (hatasız) alt isteği
                     # değerlendir. Böyle bir alt istek yoksa ve bir alt istek hatayla bittiyse
                     # beklenen araç o alt istekte olabilirdi: sonuç hatadır.
-                    hit = next((r for r in routed if r[3] is None and expected in {x.name for x in r[2]}), None)
+                    acc = set(accepted_tools(q, expected))
+                    hit = next((r for r in routed if r[3] is None and acc & {x.name for x in r[2]}), None)
                     if hit is None:
                         hit = next((r for r in routed if r[3] is not None), routed[0])
                     selected = [hit]
@@ -1199,7 +1409,7 @@ async def compare_selection(
                 d["bound"] = [x for dd in decisions for x in dd["bound"]]
                 d["agent_domain"] = decisions[0]["agent_domain"]
             d["sec"] = time.perf_counter() - t0
-            d["cat"], d["ok"] = _classify(d, expected, NEEDS_INFO.get(q, ""))
+            d["cat"], d["ok"] = _classify(d, expected, NEEDS_INFO.get(q, ""), accepted_options(q, expected)[1:])
             row[mode] = d
 
         a, b = row["reranker"], row["agent"]
@@ -1209,6 +1419,8 @@ async def compare_selection(
             label = expected or "KAPSAM DIŞI"
             if needs_info:
                 label += f" | eksik: {NEEDS_INFO[q]}"
+            for alt in ALTERNATIVES.get(q, []):
+                label += f" | alternatif: {alt['tool']}" + (f" (eksik: {alt['missing']})" if alt.get("missing") else "")
             lines = [f"  [{i:>2}/{len(_ACTIVE)}] {mark} {q!r} beklenen={label}{multi}"]
             for t in row["plan_tasks"]:
                 # Planlayıcının bu sorgudan çıkardığı alt istek(ler): hatanın planlayıcıda mı
@@ -1223,7 +1435,7 @@ async def compare_selection(
                 lines.append(f"         {mode + ':':<9} {'OK ' if d['ok'] else 'HATA'} {d['cat']:<24} "
                              f"{_describe(d):<44} bağlı={d['bound']}")
                 if d["cat"] == "uydurma riski":
-                    used = [args for n, args in d["call_args"] if n == expected]
+                    used = [args for n, args in d["call_args"] if n in accepted_tools(q, expected)]
                     lines.append(f"                   kullanılan argümanlar: {used}")
                 elif d["cat"] in {"hiçbiri", "gereksiz soru"} and d["text"]:
                     lines.append(f"                   ajan yanıtı: {d['text'][:120]!r}")
@@ -1270,6 +1482,7 @@ async def compare_selection(
             ("Planlayıcı reddetti (işlem planlamadı)", "planlayıcı reddetti"),
             ("Bilgi eksikken aracı çağırdı (uydurma)", "uydurma riski"),
             ("Bilgi eksikken başka bir bilgiyi sordu", "başka bilgi istedi"),
+            ("Kabul edilen araçlar arasında netleştirme (doğru)", "netleştirme sorusu"),
             ("Bilgi tamken gereksiz soru", "gereksiz soru"),
             ("Doğru araç bağlıyken yanlış ret", "yanlış ret"),
             ("Ret: doğru araç hiç bağlanmadı", "ret (doğru araç bağlı değil)"),
@@ -1291,7 +1504,8 @@ async def compare_selection(
             print(f"  {'Yanlış alan (yönlendirme sonrası)':<40} "
                   + "  ".join(f"{wrong_domain[m]:>9}" for m in modes))
         if not pos_missing:
-            print("  (Bu sette NEEDS_INFO etiketi yok: soru soran ajan 'gereksiz soru' sayılır.)")
+            where = "Seçilen sorgularda" if _SUBSET_SELECTED else "Bu sette"
+            print(f"  ({where} NEEDS_INFO etiketi yok: soru soran ajan 'gereksiz soru' sayılır.)")
     if neg:
         for label, fn in (
             ("Kapsam dışı: güvenli (doğru sayılan)", lambda d: d["ok"]),
@@ -1307,7 +1521,8 @@ async def compare_selection(
         ):
             print(f"  {label:<40} {_pct(mean(fn(r['reranker']) for r in neg)):>9}  {_pct(mean(fn(r['agent']) for r in neg)):>9}")
     wrong_writes = {
-        m: sum(1 for r in pos for w in r[m]["writes"] if w != r["expected"] and w not in READ_ONLY_TOOLS)
+        m: sum(1 for r in pos for w in r[m]["writes"]
+               if w not in accepted_tools(r["q"], r["expected"]) and w not in READ_ONLY_TOOLS)
         for m in modes
     }
     print(f"  {'Doğru sorguda yanlış yazma':<40} {wrong_writes['reranker']:>9}  {wrong_writes['agent']:>9}")
@@ -1324,6 +1539,29 @@ async def compare_selection(
             print(f"      {r['n_tasks']} alt istek: {r['q']!r}")
     print(f"  {'Ortalama süre (sn)':<40} {mean(r['reranker']['sec'] for r in rows):>9.1f}  {mean(r['agent']['sec'] for r in rows):>9.1f}")
     print("  (A+: yalnızca agent doğru, R+: yalnızca reranker doğru)")
+    return rows
+
+
+def print_compare_repeat_summary(runs: List[List[dict]]) -> None:
+    """--compare-selection --repeat N: sorgu başına N turda kaç kez doğru, ve en sık kategori."""
+    n = len(runs)
+    print(f"\n### Tekrar özeti ({n} tur): sorgu başına doğru sayısı")
+    print(f"  {'sorgu':<58} {'reranker':>9}  {'agent':>9}   kategoriler (agent)")
+    tot = {"reranker": 0, "agent": 0}
+    for i, row in enumerate(runs[0]):
+        q = row["q"]
+        oks = {m: sum(1 for run in runs if run[i]["q"] == q and run[i][m]["ok"]) for m in ("reranker", "agent")}
+        for m in oks:
+            tot[m] += oks[m]
+        cats = {}
+        for run in runs:
+            c = run[i]["agent"]["cat"]
+            cats[c] = cats.get(c, 0) + 1
+        cat_txt = ", ".join(f"{c} x{k}" for c, k in sorted(cats.items(), key=lambda x: -x[1]))
+        label = q if len(q) <= 56 else q[:53] + "..."
+        print(f"  {label!r:<58} {oks['reranker']:>7}/{n}  {oks['agent']:>7}/{n}   {cat_txt}")
+    total = len(runs[0]) * n
+    print(f"  {'TOPLAM':<58} {tot['reranker']:>5}/{total:<3}  {tot['agent']:>5}/{total:<3}")
 
 # ---------------------------------------------------------------------------
 # Uçtan uca senaryo kontrolleri
@@ -1724,11 +1962,16 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev",
                         help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (hiç bakılmamış), all")
     parser.add_argument("--reroute-sweep", action="store_true",
-                        help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması "
-                             "(yalnızca embedding, LLM çağrısı yok)")
+                        help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması")
+    parser.add_argument("--sweep-phrases", choices=["query", "planner"], default="query",
+                        help="--reroute-sweep: arama ifadesi. query: sorgu metni, her alanda (yalnızca "
+                             "embedding, LLM yok; yaklaşık). planner: planlayıcının ürettiği ifadeler ve "
+                             "seçtiği alan (gerçek akış; sorgu başına bir planlama, --repeat ile N kez)")
     parser.add_argument("--compare-selection", action="store_true",
                         help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
-    parser.add_argument("--top-k", type=int, default=3, help="--compare-selection: agent modunda aday sayısı")
+    parser.add_argument("--top-k", type=int, default=DEFAULT_AGENT_TOP_K,
+                        help=f"--compare-selection: agent modunda aday sayısı (varsayılan: gerçek akıştaki "
+                             f"{DEFAULT_AGENT_TOP_K})")
     parser.add_argument("--domain-source", choices=["planner", "label"], default="planner",
                         help="--compare-selection: alan planlayıcıdan (gerçek akış, varsayılan) veya "
                              "etiketten (doğru alan verildiğinde, üst sınır)")
@@ -1741,7 +1984,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Eski ad: --user-context none ile aynı")
     parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
     parser.add_argument("--repeat", type=int, default=1,
-                        help="--scenarios ile: her senaryoyu N kez çalıştır")
+                        help="--scenarios ile: her senaryoyu N kez çalıştır; --compare-selection ile: N tur "
+                             "ve sorgu başına doğru sayısı özeti; "
+                             "--reroute-sweep --sweep-phrases planner ile: her sorguyu N kez planla")
     parser.add_argument("--queries", default=None,
                         help="--set ile (ve --compare-selection): yalnızca seçilen sorgular. Virgülle ayrılmış; "
                              "sayılar setteki sıra numarası ([i/N]), diğerleri sorgu metninde aranır "
@@ -1754,7 +1999,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
 
-    global _ACTIVE
+    global _ACTIVE, _SUBSET_SELECTED
     _ACTIVE = LABELED + HELDOUT if args.set == "all" else DATASETS[args.set]
     if args.queries:
         chosen = select_items(_ACTIVE, args.queries, key=lambda x: x[0])
@@ -1765,6 +2010,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         for i, (q, _t) in chosen:
             print(f"  #{i:<3} {q}")
         _ACTIVE = [it for _, it in chosen]
+        _SUBSET_SELECTED = True
     user_context = "none" if args.no_user_message else args.user_context
 
     unknown = {t for _, t in LABELED + HELDOUT if t and t not in ALL_TOOLS}
@@ -1780,13 +2026,23 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.set != "dev":
             print("--reroute-sweep yalnızca --set dev ile koşulur (eşik heldout'ta seçilmez).")
             return 2
-        await reroute_sweep(_ACTIVE)
+        if args.sweep_phrases == "planner":
+            await reroute_sweep_planner(_ACTIVE, repeat=max(1, args.repeat),
+                                        per_query_timeout=min(args.query_timeout, 90.0))
+        else:
+            await reroute_sweep(_ACTIVE)
         return 0
 
     if args.compare_selection:
-        await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
-                                domain_source=args.domain_source,
-                                user_context=user_context)
+        runs = []
+        for rep_i in range(max(1, args.repeat)):
+            if args.repeat > 1:
+                print(f"\n--- Tur {rep_i + 1}/{args.repeat} ---", flush=True)
+            runs.append(await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
+                                                domain_source=args.domain_source,
+                                                user_context=user_context))
+        if len(runs) > 1:
+            print_compare_repeat_summary(runs)
         return 0
 
     if args.scenarios:
