@@ -202,12 +202,16 @@ def print_turn(run, context_turns: int, pending_before: int) -> None:
         print(f"      plan (needs_agents={run.plan.needs_agents}, {len(run.plan.tasks)} alt istek):")
         for t in run.plan.tasks:
             extra = (f" | bağımlılık={t.depends_on}" if t.depends_on else "") + \
-                    (f" | koşul={t.condition!r}" if t.condition else "")
+                    (f" | koşul={t.condition!r}" if t.condition else "") + \
+                    (f" | önceki_işlem={t.context_refs}" if getattr(t, "context_refs", None) else "")
             print(f"        - {t.task_id} -> {t.agent_id} | {t.task_instruction}{extra}")
             print(f"          alıntı={t.user_quotes} | sorgular={t.search_queries}")
     for res in run.results:
         status = "YAPILDI" if res.success else (res.error_code or "BAŞARISIZ")
         print(f"      * {res.task_id} / {res.agent_id}: {status}")
+        for n in res.notes:
+            if "alıntı" in n or "kimliği" in n:
+                print(f"        not: {n}")
         for r in res.execution_records:
             if r.success:
                 print(f"        çalıştı: {r.tool_name} args={r.args}")
