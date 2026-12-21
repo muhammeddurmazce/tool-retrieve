@@ -28,6 +28,7 @@ da tarar). Tarihler çalıştırma gününe göredir.
     python eval_multiturn.py                 # tüm konuşmalar
     python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
     python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
+    python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
 """
 
 import argparse
@@ -209,9 +210,8 @@ def print_turn(run, context_turns: int, pending_before: int) -> None:
     for res in run.results:
         status = "YAPILDI" if res.success else (res.error_code or "BAŞARISIZ")
         print(f"      * {res.task_id} / {res.agent_id}: {status}")
-        for n in res.notes:
-            if "alıntı" in n or "kimliği" in n:
-                print(f"        not: {n}")
+        for n in res.notes:   # yönlendirme, alıntı kanalı, bilinmeyen kimlik
+            print(f"        not: {_short(n, 220)}")
         for r in res.execution_records:
             if r.success:
                 print(f"        çalıştı: {r.tool_name} args={r.args}")
@@ -266,6 +266,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="her konuşmayı N kez çalıştır")
     parser.add_argument("--only", default=None,
                         help="konuşma seçimi: harf (a,g), sıra numarası (1,7) veya addaki bir metin")
+    parser.add_argument("--reroute-margin", default=None,
+                        help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
     parser.add_argument("--verbose", action="store_true",
                         help="başarılı turlarda da planı ve araç argümanlarını yazdır (hatalı turlarda hep yazdırılır)")
     args = parser.parse_args(argv)
@@ -290,7 +292,12 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"--only {args.only!r} hiçbir konuşmayla eşleşmedi.")
             return 2
 
-    orch = AssistantOrchestrator()
+    if args.reroute_margin is None:
+        orch = AssistantOrchestrator()
+    else:
+        margin = None if args.reroute_margin.lower() in {"off", "none", "kapalı"} else float(args.reroute_margin)
+        orch = AssistantOrchestrator(reroute_margin=margin)
+    print(f"Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'}")
     results: Dict[str, List[Tuple[bool, List[Tuple[int, List[str]]], float]]] = {c["name"]: [] for c in convs}
     for rep in range(max(1, args.repeat)):
         if args.repeat > 1:
