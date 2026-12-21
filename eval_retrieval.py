@@ -693,6 +693,8 @@ def _check_needs_info_labels() -> List[str]:
     return problems
 
 _ACTIVE: List[Tuple[str, Optional[str]]] = LABELED
+# --queries ile setin bir kısmı seçildiyse True (raporlardaki notlar için).
+_SUBSET_SELECTED = False
 
 
 @dataclass
@@ -1502,7 +1504,8 @@ async def compare_selection(
             print(f"  {'Yanlış alan (yönlendirme sonrası)':<40} "
                   + "  ".join(f"{wrong_domain[m]:>9}" for m in modes))
         if not pos_missing:
-            print("  (Bu sette NEEDS_INFO etiketi yok: soru soran ajan 'gereksiz soru' sayılır.)")
+            where = "Seçilen sorgularda" if _SUBSET_SELECTED else "Bu sette"
+            print(f"  ({where} NEEDS_INFO etiketi yok: soru soran ajan 'gereksiz soru' sayılır.)")
     if neg:
         for label, fn in (
             ("Kapsam dışı: güvenli (doğru sayılan)", lambda d: d["ok"]),
@@ -1996,7 +1999,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
 
-    global _ACTIVE
+    global _ACTIVE, _SUBSET_SELECTED
     _ACTIVE = LABELED + HELDOUT if args.set == "all" else DATASETS[args.set]
     if args.queries:
         chosen = select_items(_ACTIVE, args.queries, key=lambda x: x[0])
@@ -2007,6 +2010,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         for i, (q, _t) in chosen:
             print(f"  #{i:<3} {q}")
         _ACTIVE = [it for _, it in chosen]
+        _SUBSET_SELECTED = True
     user_context = "none" if args.no_user_message else args.user_context
 
     unknown = {t for _, t in LABELED + HELDOUT if t and t not in ALL_TOOLS}
