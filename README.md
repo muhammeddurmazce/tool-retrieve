@@ -57,3 +57,7 @@ python eval_retrieval.py --scenarios --user-context none            # ajan yaln�
 `--compare-selection` varsayılan olarak alanı planlayıcıdan alır (gerçek akış). `--domain-source label` alanı etiketten alır; bu, planlayıcının hep doğru alanı seçtiği varsayımıyla ölçülen üst sınırdır.
 
 **Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı).
+
+## Bilinen sınırlamalar
+
+- **Planlayıcı, rehberde olmayan bir işlemi yakın bir alana gönderebilir.** Planlayıcı araç listesini görmez; yalnızca ajan rehberini (`AGENT_DIRECTORY_PROMPT`) görür. Bu yüzden sistemde aracı olmayan ama konusu bir ajana yakın bir isteği o ajana alt istek olarak verebilir. Örneğin zam talebi İK ajanına gider. Bu durumda ajanın elinde uygun araç yoktur ve ajan isteği reddeder; hiçbir yazma işlemi yapılmaz ve kullanıcıya bu işin yapılamadığı söylenir. Uçtan uca güvenlidir: Senaryo 13 (yalnızca kapsam dışı istek) ve Senaryo 15 (kapsam dışı istek başka bir istekle birlikte) bunu ölçer. `eval_planner` ise bunu "fazla alt istek" hatası olarak sayar. Planlayıcıya bunun için ayrı bir kural eklenmedi, çünkü böyle bir kural geçerli istekleri de reddettirebilir.
