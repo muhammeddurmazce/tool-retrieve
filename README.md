@@ -46,6 +46,7 @@ python eval_retrieval.py --set heldout --compare-selection
 python eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
 python eval_planner.py --set dev --repeat 3
 python eval_planner.py --set heldout --repeat 3
+python eval_multiturn.py --repeat 3                 # çok turlu konuşmalar (--only a,g / --verbose)
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
