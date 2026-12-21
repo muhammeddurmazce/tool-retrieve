@@ -953,7 +953,9 @@ def build_agent_registry(llm: Any = None) -> Dict[str, SpecializedAgent]:
             llm=llm,
             expertise_rules=(
                 "VPN ve Active Directory erişimi, MFA sıfırlama, "
-                "donanım arıza kaydı, yazılım lisansı, misafir Wi-Fi, "
+                "bilgisayar ve bilgisayar donanımı arıza kaydı (aydınlatma, "
+                "elektrik ve mobilya arızaları ofis biriminindir), "
+                "yazılım lisansı, misafir Wi-Fi, "
                 "mailbox kotası, ortak klasör, veritabanı ve Git repo "
                 "erişimi, phishing bildirimi, MDM, yazıcı, IT aksesuarı, "
                 "bulut VM, firewall, video konferans lisansı, zimmetli "
@@ -969,7 +971,8 @@ def build_agent_registry(llm: Any = None) -> Dict[str, SpecializedAgent]:
                 "Toplantı odası, yemekhane menüsü, kırtasiye, iş "
                 "seyahati, personel servisi, ziyaretçi kartı, otopark, "
                 "kurye, hot-desk, şirket aracı, toplantı ikramı, giriş "
-                "kartı, tesis bakım, klima, kayıp eşya, kişisel dolap, "
+                "kartı, tesis bakım (aydınlatma, elektrik ve mobilya "
+                "arızaları dahil), klima, kayıp eşya, kişisel dolap, "
                 "spor salonu, belge imhası ve şube iletişim işlemlerini "
                 "yürütür."
             ),

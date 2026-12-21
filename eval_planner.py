@@ -22,6 +22,10 @@ Kullanım:
   - eksik değer     : kullanıcının verdiği e-posta, plaka, tarih, kayıt no alt isteğin
                       alıntılarında (user_quotes) yok. Göreli tarihlerde ("yarın") ISO değer
                       mesajda geçmez; o zaman alıntıda mesajdaki göreli ifade aranır.
+                      Karma (varsayılan) ve full modda ajan tüm mesajı da gördüğü için
+                      alıntıda olmayıp mesajda bulunan değer UYARIDIR; değer mesajda da
+                      yoksa hatadır. quote/none modunda (--user-context) alıntıda olmayan
+                      değer hatadır.
   - alıntı bulunamadı: alıntı yok veya mesajda birebir geçmiyor (gerçek akışta ajan
                       bu durumda tüm mesajı görür)
   - eklenen değer   : talimatta, koşulda veya alıntıda mesajda olmayan bir e-posta adresi
@@ -357,7 +361,7 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
     q, expected = item["q"], item["actions"]
     c = {k: 0 for k in ("expected", "matched", "missing", "duplicate", "duplicate_write", "extra",
                         "wrong_agent", "rerouted", "agent_only", "dep_missing", "dep_extra",
-                        "cond_missing", "cond_extra", "value_missing", "quote_fallback",
+                        "cond_missing", "cond_extra", "value_missing", "value_in_message", "quote_fallback",
                         "invented_email")}
     c["expected"] = len(expected)
     problems: List[str] = []
@@ -498,22 +502,33 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
             c["cond_extra"] += 1
             problems.append(f"gereksiz koşul: {e['tool']} ({t.task_id}) koşul={t.condition!r}")
         # Değerler artık talimatta değil, kullanıcının sözlerinden yapılan alıntılarda.
+        # Karma (ve full) modda ajan tüm mesajı da görür: alıntıda olmayan ama mesajda bulunan
+        # bir değer ajana ulaşır, bu yüzden uyarıdır. Değer mesajın hiçbir yerinde de yoksa
+        # (ne birebir ne göreli ifade olarak) hatadır. quote/none modunda eski davranış:
+        # alıntıda olmayan değer hatadır.
+        lenient = getattr(orch, "user_context", "quote") in LENIENT_USER_CONTEXTS
         quoted = _fold(" ".join(t.user_quotes))
         message = _fold(q)
-        missing_vals = []
+        missing_vals, in_message_vals = [], []
         for v in e.get("contains", []):
             fv = _fold(v)
             if fv in message:
                 if fv not in quoted:
-                    missing_vals.append(v)
+                    (in_message_vals if lenient else missing_vals).append(v)
             else:
                 # Mesajda birebir yok: göreli ifadeden çözülmüş tarih ("yarın" -> ISO).
                 rel = [w for w in _RELATIVE_DATE_WORDS if w in message + " "]
                 if rel and not any(w in quoted + " " for w in rel):
-                    missing_vals.append(v)
+                    (in_message_vals if lenient else missing_vals).append(v)
+                elif not rel and lenient and fv not in quoted:
+                    missing_vals.append(v)   # mesajda da yok: ajan bulamaz
         if missing_vals:
             c["value_missing"] += 1
             problems.append(f"alıntıda eksik değer: {e['tool']} ({t.task_id}) {missing_vals}")
+        if in_message_vals:
+            c["value_in_message"] += 1
+            warnings.append(f"alıntıda yok, mesajda var (ajan tüm mesajdan alır): "
+                            f"{e['tool']} ({t.task_id}) {in_message_vals}")
 
     # Beklenmeyen bağımlılıklar: hata değil (paralelliği azaltır), bilgi olarak.
     # "after" zorunlu, "may_after" kabul edilen ama zorunlu olmayan bağımlılıktır.
@@ -576,7 +591,12 @@ def _pct(a: int, b: int) -> str:
     return f"{100 * a / b:5.1f}%" if b else "   - "
 
 
-async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None) -> bool:
+# Ajanın tüm mesajı da gördüğü modlar: alıntıda olmayan ama mesajda bulunan değer uyarıdır.
+LENIENT_USER_CONTEXTS = ("mixed", "full")
+
+
+async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None,
+              user_context: str = "mixed") -> bool:
     from assistant import AssistantOrchestrator
 
     items = _dev_set() + _heldout_set() if set_name == "all" else SETS[set_name]()
@@ -595,7 +615,9 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
         print(f"Veri setinde bilinmeyen araçlar: {unknown}")
         return False
 
-    orch = AssistantOrchestrator()
+    orch = AssistantOrchestrator(user_context=user_context)
+    print(f"Ajanın gördüğü kullanıcı sözleri: {user_context} "
+          f"({'alıntıda olmayan ama mesajda bulunan değer uyarı' if user_context in LENIENT_USER_CONTEXTS else 'alıntıda olmayan değer hata'}).")
     all_evals: List[PlanEval] = []
     per_query_ok: Dict[str, int] = {it["q"]: 0 for it in items}
 
@@ -628,7 +650,10 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
     print(f"  Eksik bağımlılık                    {tot['dep_missing']}")
     print(f"  Beklenmeyen bağımlılık (uyarı)      {tot['dep_extra']}")
     print(f"  Koşul eksik / gereksiz koşul        {tot['cond_missing']} / {tot['cond_extra']}")
-    print(f"  Alıntıda eksik değer                {tot['value_missing']}")
+    print(f"  Alıntıda eksik değer (hata)         {tot['value_missing']}")
+    print(f"  Alıntıda yok, mesajda var (uyarı)   {tot['value_in_message']}"
+          + ("  (karma modda ajan tüm mesajdan alır)" if user_context in LENIENT_USER_CONTEXTS
+             else "  (bu modda hesaplanmaz)"))
     print(f"  Alıntı yok/bulunamadı (tüm mesaja düşer)  {tot['quote_fallback']}")
     print(f"  Mesajda olmayan adres ekledi        {tot['invented_email']}")
     print(f"  Ortalama planlama süresi            {mean(e.seconds for e in all_evals):.1f} sn")
@@ -654,11 +679,14 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--queries", default=None,
                         help="Yalnızca seçilen mesajlar. Virgülle ayrılmış; sayılar setteki sıra numarası "
                              "([i/N]), diğerleri mesaj metninde aranır (ör. '1,7,34' veya 'vergi')")
+    parser.add_argument("--user-context", choices=["mixed", "quote", "full", "none"], default="mixed",
+                        help="Ajanın gördüğü kullanıcı sözleri (gerçek akış: mixed). mixed/full'da alıntıda "
+                             "olmayan ama mesajda bulunan değer uyarıdır; quote/none'da hatadır.")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
-    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries)
+    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries, args.user_context)
     return 0 if ok else 1
 
 
