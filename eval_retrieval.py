@@ -1246,7 +1246,7 @@ async def compare_selection(
     show_all: bool,
     domain_source: str = "planner",
     user_context: str = "mixed",
-) -> None:
+) -> List[dict]:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
       reranker: tek araç seçilir (otomatik kilit veya reranker), ajana o verilir
@@ -1536,6 +1536,29 @@ async def compare_selection(
             print(f"      {r['n_tasks']} alt istek: {r['q']!r}")
     print(f"  {'Ortalama süre (sn)':<40} {mean(r['reranker']['sec'] for r in rows):>9.1f}  {mean(r['agent']['sec'] for r in rows):>9.1f}")
     print("  (A+: yalnızca agent doğru, R+: yalnızca reranker doğru)")
+    return rows
+
+
+def print_compare_repeat_summary(runs: List[List[dict]]) -> None:
+    """--compare-selection --repeat N: sorgu başına N turda kaç kez doğru, ve en sık kategori."""
+    n = len(runs)
+    print(f"\n### Tekrar özeti ({n} tur): sorgu başına doğru sayısı")
+    print(f"  {'sorgu':<58} {'reranker':>9}  {'agent':>9}   kategoriler (agent)")
+    tot = {"reranker": 0, "agent": 0}
+    for i, row in enumerate(runs[0]):
+        q = row["q"]
+        oks = {m: sum(1 for run in runs if run[i]["q"] == q and run[i][m]["ok"]) for m in ("reranker", "agent")}
+        for m in oks:
+            tot[m] += oks[m]
+        cats = {}
+        for run in runs:
+            c = run[i]["agent"]["cat"]
+            cats[c] = cats.get(c, 0) + 1
+        cat_txt = ", ".join(f"{c} x{k}" for c, k in sorted(cats.items(), key=lambda x: -x[1]))
+        label = q if len(q) <= 56 else q[:53] + "..."
+        print(f"  {label!r:<58} {oks['reranker']:>7}/{n}  {oks['agent']:>7}/{n}   {cat_txt}")
+    total = len(runs[0]) * n
+    print(f"  {'TOPLAM':<58} {tot['reranker']:>5}/{total:<3}  {tot['agent']:>5}/{total:<3}")
 
 # ---------------------------------------------------------------------------
 # Uçtan uca senaryo kontrolleri
@@ -1958,7 +1981,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Eski ad: --user-context none ile aynı")
     parser.add_argument("--show-all", action="store_true", help="--compare-selection: her sorguyu ayrıntılı göster")
     parser.add_argument("--repeat", type=int, default=1,
-                        help="--scenarios ile: her senaryoyu N kez çalıştır; "
+                        help="--scenarios ile: her senaryoyu N kez çalıştır; --compare-selection ile: N tur "
+                             "ve sorgu başına doğru sayısı özeti; "
                              "--reroute-sweep --sweep-phrases planner ile: her sorguyu N kez planla")
     parser.add_argument("--queries", default=None,
                         help="--set ile (ve --compare-selection): yalnızca seçilen sorgular. Virgülle ayrılmış; "
@@ -2006,9 +2030,15 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.compare_selection:
-        await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
-                                domain_source=args.domain_source,
-                                user_context=user_context)
+        runs = []
+        for rep_i in range(max(1, args.repeat)):
+            if args.repeat > 1:
+                print(f"\n--- Tur {rep_i + 1}/{args.repeat} ---", flush=True)
+            runs.append(await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
+                                                domain_source=args.domain_source,
+                                                user_context=user_context))
+        if len(runs) > 1:
+            print_compare_repeat_summary(runs)
         return 0
 
     if args.scenarios:
