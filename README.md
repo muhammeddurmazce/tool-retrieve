@@ -7,7 +7,7 @@
 1. **Planlayıcı** (1 LLM çağrısı): mesajı alt isteklere böler. Her alt istekte ajan, değer içermeyen kısa bir talimat, kullanıcının o işle ilgili sözlerinden kelimesi kelimesine alıntılar (`user_quotes`), arama ifadesi, bağımlılık ve koşul bulunur. Ajan değerleri (tarih, adres, tutar, numara) planlayıcının yazdığı metinden değil, bu alıntılardan okur; böylece planlayıcının eklediği bir değer ajana ulaşmaz. Alıntılar ana kaynaktır; tüm mesaj da altta, yalnızca "aynı günlere" gibi bir atfı ya da mesajda bu işe ait söylenmiş ortak bir değeri çözmek için durur (karma mod). Alıntı mesajda birebir bulunamazsa hiçbir şey engellenmez, ajan tüm mesajı görür.
 2. **Plan doğrulama** (kod): şema, tekrarlı id, geçersiz ve döngüsel bağımlılık kontrol edilir.
 3. **Her alt istek** (bağımsızlar paralel, bağımlılar sırayla):
-   - Araç araması ajanın kendi alanında yapılır, en iyi 3 aday ajana bağlanır.
+   - Araç araması ajanın kendi alanında yapılır, en iyi 4 aday ajana bağlanır (`retriever.DEFAULT_AGENT_TOP_K`).
    - Ajan aracı çağırır, eksik bilgiyi sorar, uygun araç olmadığını söyler veya koşulun sağlanmadığını bildirir.
 4. **Sentez** (1 LLM çağrısı): sonuçlar tek bir Türkçe yanıtta birleştirilir. Değerler yalnızca ham araç çıktılarından alınır.
 5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir.

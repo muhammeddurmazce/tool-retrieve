@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from statistics import mean
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from retriever import DomainToolRetriever, ToolSearchHit
+from retriever import DEFAULT_AGENT_TOP_K, DomainToolRetriever, ToolSearchHit
 from tools_pool import ALL_TOOLS, TOOL_DOMAINS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
@@ -1728,7 +1728,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                              "(yalnızca embedding, LLM çağrısı yok)")
     parser.add_argument("--compare-selection", action="store_true",
                         help="reranker (tek araç) ve agent (top-k aday) akışlarını karşılaştır")
-    parser.add_argument("--top-k", type=int, default=3, help="--compare-selection: agent modunda aday sayısı")
+    parser.add_argument("--top-k", type=int, default=DEFAULT_AGENT_TOP_K,
+                        help=f"--compare-selection: agent modunda aday sayısı (varsayılan: gerçek akıştaki "
+                             f"{DEFAULT_AGENT_TOP_K})")
     parser.add_argument("--domain-source", choices=["planner", "label"], default="planner",
                         help="--compare-selection: alan planlayıcıdan (gerçek akış, varsayılan) veya "
                              "etiketten (doğru alan verildiğinde, üst sınır)")
