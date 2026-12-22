@@ -29,6 +29,7 @@ da tarar). Tarihler çalıştırma gününe göredir.
     python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
     python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
     python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
+    python eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
 """
 
 import argparse
@@ -273,6 +274,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
     parser.add_argument("--no-tool-recovery", default=None,
                         help="'uygun araç yok' sonrası: replan, global veya off; verilmezse varsayılan")
+    parser.add_argument("--domain-fallback", action="store_true",
+                        help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
     parser.add_argument("--verbose", action="store_true",
                         help="başarılı turlarda da planı ve araç argümanlarını yazdır (hatalı turlarda hep yazdırılır)")
     args = parser.parse_args(argv)
@@ -303,8 +306,11 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                                     else float(args.reroute_margin))
     if args.no_tool_recovery is not None:
         kwargs["no_tool_recovery"] = args.no_tool_recovery
+    if args.domain_fallback:
+        kwargs["domain_fallback"] = True
     orch = AssistantOrchestrator(**kwargs)
     print(f"Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'} | "
+          f"alan taşıma: {'açık' if getattr(orch, 'domain_fallback', True) else 'kapalı'} | "
           f"'uygun araç yok' sonrası: {getattr(orch, 'no_tool_recovery', 'global')}")
     results: Dict[str, List[Tuple[bool, List[Tuple[int, List[str]]], float]]] = {c["name"]: [] for c in convs}
     for rep in range(max(1, args.repeat)):

@@ -13,7 +13,9 @@ Dev'de planlayıcı neredeyse hiç yanlış ajan seçmediği için bu yol normal
 
 Modlar: replan (asistan yeniden planlar), global (kod global aramayla yönlendirir, eski),
 off (hiçbir şey yapılmaz). Skor yönlendirmesi varsayılan olarak kapalı tutulur ki yalnızca
-toparlanma yolu ölçülsün (--reroute-margin ile açılabilir).
+toparlanma yolu ölçülsün (--reroute-margin ile açılabilir). Alan taşıma (domain_fallback)
+de varsayılan olarak kapalıdır; açıkken yanlış ajana verilen istek, ajan çalışmadan önce
+kodla başka alana taşınabilir (--domain-fallback).
 
     python eval_replan.py                                   # enjeksiyon, üç mod
     python eval_replan.py --clean                           # temiz akış, üç mod
@@ -45,9 +47,9 @@ WRONG_AGENT = {
 TURN_TIMEOUT = 300.0
 
 
-def _injected_orchestrator(mode: str, margin: Optional[float], task_index: int):
+def _injected_orchestrator(mode: str, opts: dict, task_index: int):
     """İlk plandaki task_index'inci alt isteği yanlış ajana veren orkestratör."""
-    orch = AssistantOrchestrator(no_tool_recovery=mode, reroute_margin=margin)
+    orch = AssistantOrchestrator(no_tool_recovery=mode, **opts)
     real_plan = orch._plan_tasks
     info: Dict[str, str] = {}
 
@@ -84,11 +86,11 @@ def _judge_injected(sc: dict, run) -> Tuple[bool, List[str], List[str]]:
     return not problems, problems, wrong_writes
 
 
-async def run_one(sc: dict, mode: str, margin: Optional[float], clean: bool, task_index: int) -> dict:
+async def run_one(sc: dict, mode: str, opts: dict, clean: bool, task_index: int) -> dict:
     if clean:
-        orch, info = AssistantOrchestrator(no_tool_recovery=mode, reroute_margin=margin), {}
+        orch, info = AssistantOrchestrator(no_tool_recovery=mode, **opts), {}
     else:
-        orch, info = _injected_orchestrator(mode, margin, task_index)
+        orch, info = _injected_orchestrator(mode, opts, task_index)
     t0 = time.perf_counter()
     try:
         run = await asyncio.wait_for(orch.handle_message_detailed(sc["query"]), timeout=TURN_TIMEOUT)
@@ -115,6 +117,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--queries", default=None, help="senaryo seçimi (sıra numarası veya addaki metin)")
     parser.add_argument("--reroute-margin", default="off", help="skor yönlendirmesi eşiği veya 'off'")
+    parser.add_argument("--domain-fallback", action="store_true",
+                        help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
     args = parser.parse_args(argv)
 
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
@@ -123,12 +127,14 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Bilinmeyen mod: {bad} (seçenekler: {NO_TOOL_RECOVERY_MODES})")
         return 2
     margin = None if args.reroute_margin.lower() in {"off", "none", "kapalı"} else float(args.reroute_margin)
+    opts = dict(reroute_margin=margin, domain_fallback=args.domain_fallback)
     chosen = select_items(SCENARIOS, args.queries, key=lambda s: s["name"])
     if not args.clean:
         chosen = [(i, sc) for i, sc in chosen if sc["must"]]   # işlemi olmayan senaryoda enjekte edilecek şey yok
     kind = "temiz akış" if args.clean else "yanlış ajan enjeksiyonu"
     print(f"### Toparlanma ölçümü: {kind} | {len(chosen)} senaryo | modlar={modes} | "
-          f"skor yönlendirmesi={'kapalı' if margin is None else margin} | tekrar={args.repeat}")
+          f"skor yönlendirmesi={'kapalı' if margin is None else margin} | "
+          f"alan taşıma={'açık' if args.domain_fallback else 'kapalı'} | tekrar={args.repeat}")
 
     rows: Dict[Tuple[str, str], List[dict]] = {}
     for rep in range(max(1, args.repeat)):
@@ -139,7 +145,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             for k in indexes:
                 label = sc["name"] + (f" #{k + 1}" if args.each_task and not args.clean else "")
                 for mode in modes:
-                    r = await run_one(sc, mode, margin, args.clean, k)
+                    r = await run_one(sc, mode, opts, args.clean, k)
                     if r["info"].get("skipped"):
                         continue
                     rows.setdefault((label, mode), []).append(r)

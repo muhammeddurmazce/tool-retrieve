@@ -244,6 +244,7 @@ class AssistantOrchestrator:
         user_context: str = "mixed",
         reroute_margin: Optional[float] = None,
         no_tool_recovery: str = "replan",
+        domain_fallback: bool = False,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -285,6 +286,15 @@ class AssistantOrchestrator:
         #             geri bildirimiyle yeniden planlar; başka bir ajana verir veya bırakır.
         #   "global": kod, alan filtresiz aramada en iyi aracın alanına bir kez yönlendirir (eski).
         #   "off":    hiçbir şey yapılmaz; sonuç kullanıcıya "yapılamadı" diye bildirilir.
+        # domain_fallback: planlayıcının seçtiği ajanın araçları aranırken
+        #   False (varsayılan): yalnızca o ajanın alanı aranır ve istek o ajanda kalır. Alanında
+        #          aday yoksa ajan "uygun araç yok" der, kararı no_tool_recovery verir.
+        #   True:  eski davranış. Retriever, başka alanın en iyi adayı cross_domain_margin kadar
+        #          öndeyse kendi alan adaylarını bırakıp global sonuçlara geçer; kendi alanından
+        #          aday kalmazsa istek, araçların bulunduğu alanın ajanına taşınır. Çok turlu
+        #          ölçümde (g) doğru seçilmiş mail işini İK'ya taşıdı; planlayıcı dev'de yanlış
+        #          ajan seçmediği için bu yolun düzelttiği bir durum ölçülmedi.
+        self.domain_fallback = domain_fallback
         if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:
             raise ValueError(f"no_tool_recovery şunlardan biri olmalı: {NO_TOOL_RECOVERY_MODES}")
         self.no_tool_recovery = no_tool_recovery
@@ -571,8 +581,9 @@ Planlama Kuralları:
         Alt isteğin araçlarını ajanın alanında arar ve ALAN KİLİDİ uygular:
         - Kendi alanında aday varsa yalnızca onlar bağlanır; global aramadan
           gelen başka alan araçları bağlanmaz (karışık alan yok).
-        - Hiç kendi alan adayı yoksa istek, en yüksek skorlu aracın alanındaki
-          ajana yönlendirilir ve yalnızca o alanın araçları bağlanır.
+        - Hiç kendi alan adayı yoksa: domain_fallback=False (varsayılan) ise araç
+          bağlanmaz, istek ajanda kalır (ajan "uygun araç yok" der); True ise istek en
+          yüksek skorlu aracın alanındaki ajana yönlendirilir ve o alanın araçları bağlanır.
         Döner: (ajan, araçlar, notlar, primary araçlar)
         """
         notes: List[str] = []
@@ -580,8 +591,9 @@ Planlama Kuralları:
         if agent is None:
             return None, [], [f"Tanımsız ajan: {task.agent_id}"], set()
 
+        strict = dict(cross_domain_fallback=self.domain_fallback)
         retrieval = await self.retriever.retrieve(
-            task.task_instruction, task.search_queries, domain=agent.domain
+            task.task_instruction, task.search_queries, domain=agent.domain, **strict
         )
         # Alan dışı skor yönlendirmesi: kendi alanında aday olsa bile başka alandaki en iyi
         # araç belirgin farkla öndeyse istek o alanın ajanına verilir.
@@ -591,7 +603,7 @@ Planlama Kuralları:
             target = self.agent_by_domain.get(target_domain)
             if target is not None and target is not agent:
                 moved = await self.retriever.retrieve(
-                    task.task_instruction, task.search_queries, domain=target_domain
+                    task.task_instruction, task.search_queries, domain=target_domain, **strict
                 )
                 if any(TOOL_DOMAINS.get(t.name) == target_domain for t in moved.tools):
                     msg = (
@@ -613,6 +625,12 @@ Planlama Kuralları:
                 notes.append(f"Alan dışı adaylar bağlanmadı: {[t.name for t in foreign]}")
                 logger.info(f"[Asistan | Alan Kilidi] {task.task_id}: alan dışı adaylar bağlanmadı: "
                             f"{[t.name for t in foreign]}")
+        elif foreign and not self.domain_fallback:
+            msg = (f"{agent.agent_id} alanında aday bulunamadı; alan dışı adaylar bağlanmadı: "
+                   f"{[t.name for t in foreign]}")
+            logger.info(f"[Asistan | Alan Kilidi] {task.task_id}: {msg}")
+            notes.append(msg)
+            tools = []
         elif foreign:
             target_domain = TOOL_DOMAINS.get(foreign[0].name)
             target = self.agent_by_domain.get(target_domain)
@@ -804,6 +822,7 @@ Planlama Kuralları:
                 condition=task.condition,
                 previous_results="\n".join(f"- {line}" for line in uctx.previous_results),
                 previous_user_messages=uctx.previous_messages,
+                cross_domain_fallback=self.domain_fallback,
             )
             result = await agent.run(tools=tools, notes=notes, primary_tools=primary, **run_kwargs)
 

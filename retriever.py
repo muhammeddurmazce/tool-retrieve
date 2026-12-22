@@ -224,7 +224,8 @@ class DomainToolRetriever:
         auto_lock_margin:   1. ve 2. aday arası fark bunu geçerse LLM çağrılmaz.
         cross_domain_margin: Domain-öncelikli aramada, başka domain'in en iyi
                             adayı domain içindeki en iyi adayı bu kadar geçerse
-                            global sonuçlar kullanılır.
+                            global sonuçlar kullanılır (retrieve(...,
+                            cross_domain_fallback=False) ile o çağrı için kapanır).
         use_hybrid:         BM25 + dense (RRF) birleşimi.
         query_instruction:  Instruct tipi embedding modelleri (Qwen3-Embedding,
                             e5-instruct vb.) için sorgu talimatı. Instruct
@@ -531,8 +532,13 @@ class DomainToolRetriever:
         query_vector: np.ndarray,
         sub_query: str,
         domain: Optional[str],
+        cross_domain_fallback: bool = True,
     ) -> QueryResolution:
-        """Domain-öncelikli arama + global yedek."""
+        """
+        Domain-öncelikli arama + global yedek. Domain'de hiç aday yoksa global sonuçlar döner.
+        cross_domain_fallback=True ise domain'de aday olsa bile başka domain'in en iyi adayı
+        cross_domain_margin kadar öndeyse de global sonuçlar döner; False ise domain adayları kalır.
+        """
         if not domain:
             hits = self.select_candidates(self.score_tools(query_vector, sub_query))
             return QueryResolution(query=sub_query, hits=hits, searched_scope="global",
@@ -546,7 +552,7 @@ class DomainToolRetriever:
         use_global = False
         if not domain_hits and global_hits:
             use_global = True
-        elif domain_hits and global_hits:
+        elif cross_domain_fallback and domain_hits and global_hits:
             g_top = global_hits[0]
             if (
                 g_top.domain != domain
@@ -790,9 +796,11 @@ ALT SORGULAR VE ADAYLAR:
         task_instruction: str,
         search_queries: Optional[List[str]] = None,
         domain: Optional[str] = None,
+        cross_domain_fallback: bool = True,
     ) -> ToolRetrievalResult:
         """
         domain verilirse domain-öncelikli, verilmezse global arama yapar.
+        cross_domain_fallback: bkz. _search_one.
         """
         queries = self._normalize_queries(task_instruction, search_queries)
         if not queries:
@@ -801,7 +809,7 @@ ALT SORGULAR VE ADAYLAR:
         query_vectors = await self._embed_queries(queries)
 
         resolutions = [
-            self._search_one(query_vectors[i], q, domain)
+            self._search_one(query_vectors[i], q, domain, cross_domain_fallback)
             for i, q in enumerate(queries)
         ]
 
