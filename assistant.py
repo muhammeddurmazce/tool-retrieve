@@ -1125,7 +1125,7 @@ Kurallar:
         Ajan hiç araç çalıştırmadan "uygun araç yok" dediyse asistan bu turda bir kez yeniden
         planlar. Kod güvenceleri: yalnızca yapılamayan alt istekler ve onları bekleyenler aynı
         task_id ile yeniden planlanabilir (yapılmış bir işlem tekrar çalışmaz, yeni işlem
-        eklenmez); yapılamayan alt istek aynı ajana tekrar verilemez. Yeniden planlama
+        eklenmez); yapılamayan alt istek, onu deneyen ajana tekrar verilemez. Yeniden planlama
         başarısız olur veya öneri gelmezse ilk sonuçlar aynen kalır.
         """
         by_id = {r.task_id: r for r in results}
@@ -1160,7 +1160,9 @@ Kurallar:
             if t.task_id not in retry:
                 logger.warning(f"[Asistan] Yeniden planlama: {t.task_id} yapılamayanlar arasında değil; atlandı.")
                 continue
-            if t.task_id in failed and t.agent_id in {tasks[t.task_id].agent_id, by_id[t.task_id].agent_id}:
+            # Yalnızca işi gerçekten deneyip "uygun araç yok" diyen ajan yasaktır. Planlayıcının
+            # ilk seçtiği ajan, istek ona hiç ulaşmadan başka alana taşındıysa yeniden seçilebilir.
+            if t.task_id in failed and t.agent_id == by_id[t.task_id].agent_id:
                 logger.info(f"[Asistan] Yeniden planlama: {t.task_id} yine {t.agent_id} ajanına verildi; atlandı.")
                 continue
             if any(k.task_id == t.task_id for k in kept):

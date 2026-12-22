@@ -108,6 +108,26 @@ class ReplanTests(unittest.TestCase):
         self.assertEqual(results, self.results)
         self.assertIn("öneri yok", replans[0])
 
+    def test_planner_agent_allowed_if_request_was_moved(self):
+        # Planlayıcı mail_agent'ı seçmişti; istek ona ulaşmadan hr_agent'a taşındı ve hr_agent
+        # "uygun araç yok" dedi. mail_agent işi hiç denemediği için yeniden seçilebilir.
+        plan = AssistantPlan(needs_agents=True, tasks=[_task("task_1", "mail_agent")])
+        results = [_no_tool("task_1", "hr_agent")]
+        orch = _orch([_task("task_1", "mail_agent")])
+        _plan, new_results, replans = _replan(orch, plan, results)
+        self.assertEqual(orch.ran, [("task_1", "mail_agent", "")])
+        self.assertTrue(new_results[0].success)
+        self.assertEqual(replans, ["task_1: hr_agent -> mail_agent"])
+
+    def test_agent_that_tried_is_refused_after_move(self):
+        plan = AssistantPlan(needs_agents=True, tasks=[_task("task_1", "mail_agent")])
+        results = [_no_tool("task_1", "hr_agent")]
+        orch = _orch([_task("task_1", "hr_agent")])
+        _plan, new_results, replans = _replan(orch, plan, results)
+        self.assertEqual(orch.ran, [])
+        self.assertEqual(new_results, results)
+        self.assertIn("öneri yok", replans[0])
+
     def test_done_or_new_tasks_are_not_rerun(self):
         orch = _orch([_task("task_1", "finance_agent"), _task("task_9", "it_agent")])
         _plan, results, _ = _replan(orch, self.plan, self.results)
