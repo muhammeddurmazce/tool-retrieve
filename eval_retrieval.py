@@ -778,6 +778,9 @@ def _check_needs_info_labels() -> List[str]:
         for q in labels:
             if q not in positives:
                 problems.append(f"{name}: '{q}' setin doğru sorguları arasında yok")
+            for p in _expected_missing(labels[q]):
+                if p not in _PARAM_SYNONYMS:
+                    problems.append(f"_PARAM_SYNONYMS: {p} yok ({name}: '{q}'); Türkçe soru yanlış sayılır")
     for name, alts, data in (("dev", ALTERNATIVES_DEV, LABELED), ("heldout", ALTERNATIVES_HELDOUT, HELDOUT)):
         primary = {q: t for q, t in data if t}
         for q, entries in alts.items():
@@ -1191,8 +1194,11 @@ _PARAM_SYNONYMS: Dict[str, List[str]] = {
     "address": ["adres"],
     "amount": ["tutar", "miktar", "meblağ", "ücret", "fiyat", "kaç tl", "para"],
     "bank_name": ["banka"],
+    "booking_id": ["rezervasyon"],
     "candidate_name": ["aday", "isim", "ad soyad", "adı", "kişi"],
     "category": ["kategori", "tür", "gider türü", "masraf türü", "harcama türü"],
+    "claim_id": ["form", "masraf numara", "masraf no", "masraf kay", "talep", "kayıt numara"],
+    "company_name": ["firma", "şirket", "tedarikçi", "unvan"],
     "country": ["ülke"],
     "date": ["tarih", "gün", "ne zaman", "zaman"],
     "date_str": ["tarih", "gün", "ne zaman"],
@@ -1206,6 +1212,7 @@ _PARAM_SYNONYMS: Dict[str, List[str]] = {
     "end_date": ["tarih", "bitiş", "dönüş", "gün", "ne zaman", "date"],
     "floor": ["kat", "konum", "yer", "lokasyon", "location"],
     "group_name": ["grup", "liste", "dağıtım"],
+    "guest_count": ["kişi", "katılımcı", "misafir sayı", "kaç misafir"],
     "guest_name": ["misafir", "isim", "ad soyad", "adı"],
     "hours": ["saat", "süre"],
     "iban": ["iban", "hesap"],
@@ -1220,6 +1227,7 @@ _PARAM_SYNONYMS: Dict[str, List[str]] = {
     "plate_number": ["plaka"],
     "platform": ["platform", "işletim", "cihaz", "ios", "android"],
     "po_number": ["sipariş", "po"],
+    "quantity": ["miktar", "adet", "sayı", "kaç paket", "kaç kutu", "kaç tane", "kaç top"],
     "query": ["arama", "aranacak", "anahtar", "kelime", "sorgu", "konu", "gönderen", "ne ara"],
     "ram_gb": ["ram", "bellek", "hafıza"],
     "recipient": ["alıcı", "e-posta", "mail", "adres", "kime"],
@@ -1233,10 +1241,12 @@ _PARAM_SYNONYMS: Dict[str, List[str]] = {
     "sender": ["gönderen", "kimden", "adres"],
     "sender_email": ["gönderen", "e-posta", "mail", "adres"],
     "signature_text": ["imza", "unvan", "metin"],
+    "software_name": ["yazılım", "program", "uygulama"],
     "source_ip": ["ip", "kaynak", "adres"],
     "start_date": ["tarih", "başlangıç", "gün", "ne zaman", "date"],
     "start_time": ["saat", "zaman", "başlangıç"],
     "subject": ["konu", "başlık"],
+    "tax_id": ["vergi", "vkn"],
     "username": ["kullanıcı", "hesap"],
     "visitor_name": ["ziyaretçi", "misafir", "isim", "ad soyad", "adı"],
     "wedding_date": ["düğün", "nikah", "tarih"],
@@ -1248,6 +1258,15 @@ def _tr_fold(text: str) -> str:
     return text.replace("İ", "i").replace("I", "ı").casefold()
 
 
+def _asked_text(d: dict) -> str:
+    """
+    Ajanın sorusunun aranacak hali. Büyük "I" iki türlü küçültülür ve ikisi de aranır:
+    "Isı" -> "ısı" (Türkçe), "IBAN", "IP", "ID" -> "iban", "ip", "id" (kısaltmalar).
+    """
+    text = " ".join(d.get("asked_text") or [" ".join(map(str, d["asked"]))])
+    return _tr_fold(text) + "\n" + text.replace("İ", "i").casefold()
+
+
 def _expected_missing(label: str) -> List[str]:
     """NEEDS_INFO değerinden parametre adları: 'recipient (e-posta adresi)' -> ['recipient']."""
     return [p for p in (re.sub(r"\(.*?\)", "", x).strip() for x in label.split(",")) if p]
@@ -1255,7 +1274,7 @@ def _expected_missing(label: str) -> List[str]:
 
 def _asked_expected_field(d: dict, label: str) -> bool:
     """Ajanın sorduğu bilgi, etiketteki eksik parametrelerden en az birine karşılık geliyor mu?"""
-    text = _tr_fold(" ".join(d.get("asked_text") or [" ".join(map(str, d["asked"]))]))
+    text = _asked_text(d)
     for param in _expected_missing(label):
         stems = [param, param.replace("_", " ")] + _PARAM_SYNONYMS.get(param, [])
         if any(re.search(r"(?<!\w)" + re.escape(_tr_fold(st)), text) for st in stems):
@@ -1271,7 +1290,7 @@ def _is_clarification(d: dict, options: List[Tuple[str, str]]) -> bool:
     bound = [t for t, _ in options if t in d.get("bound", [])]
     if len(bound) < 2:
         return False
-    text = _tr_fold(" ".join(d.get("asked_text") or [" ".join(map(str, d["asked"]))]))
+    text = _asked_text(d)
     hit = [t for t in bound
            if any(re.search(r"(?<!\w)" + re.escape(_tr_fold(st)), text) for st in CLARIFY_TERMS.get(t, []))]
     return len(hit) >= 2
