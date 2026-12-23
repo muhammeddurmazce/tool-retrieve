@@ -46,6 +46,15 @@ def now_local() -> datetime:
     return datetime.now(TIMEZONE)
 
 
+WEEKDAYS_TR = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+
+
+def today_text(now: Optional[datetime] = None) -> str:
+    """LLM'lere verilen bugün bilgisi: '2026-12-23 Çarşamba'. Gün adını model hesaplamasın."""
+    now = now or now_local()
+    return f"{now.date().isoformat()} {WEEKDAYS_TR[now.weekday()]}"
+
+
 # ---------------------------------------------------------------------------
 # Yazma işlemleri için insan onayı kancası.
 # (tool_name, tool_args) -> True: çalıştır, False: çalıştırma
@@ -462,7 +471,7 @@ iletir. Bu yüzden kullanıcıya düz metinle soru sorma veya açıklama yazma; 
 
 GEÇERLİ ZAMAN:
 - Saat dilimi: {TIMEZONE_NAME}
-- Tarih: {now.date().isoformat()}
+- Tarih: {today_text(now)}
 - Tarih ve saat: {now.isoformat()}
 
 UZMANLIK VE SINIRLAR:

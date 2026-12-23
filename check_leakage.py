@@ -67,7 +67,8 @@ EVAL_SOURCES = {
 }
 
 # Prompt dosyalarında "tanım" sayılan kapsamlar (ne yapıldığını anlatır, örnek değildir).
-DEFINITION_SCOPES = {"AGENT_DIRECTORY_PROMPT", "build_agent_registry"}
+# WEEKDAYS_TR: takvim tablosu; prompt'a yalnızca bugünün gün adı girer, örnek cümle değildir.
+DEFINITION_SCOPES = {"AGENT_DIRECTORY_PROMPT", "build_agent_registry", "WEEKDAYS_TR"}
 # Bu kapsamlardaki bütün string'ler örnektir (planlayıcının JSON örneği).
 EXAMPLE_SCOPES = {"_plan_format_rules"}
 

@@ -18,7 +18,7 @@ from specialized_agent import (
     SpecializedAgent,
     build_agent_registry,
     clean_thinking,
-    now_local,
+    today_text,
     primary_tools_of,
 )
 
@@ -372,8 +372,7 @@ class AssistantOrchestrator:
     # ------------------------------------------------------------- planning
 
     async def _plan_tasks(self, user_query: str, context: str = "", feedback: str = "") -> AssistantPlan:
-        today = now_local().date().isoformat()
-        prompt = f"""Sen kurumsal bir ön yüz Asistanısın. Bugünün tarihi: {today} (Europe/Istanbul).
+        prompt = f"""Sen kurumsal bir ön yüz Asistanısın. Bugünün tarihi: {today_text()} (Europe/Istanbul).
 Kullanıcının mesajını analiz et ve içindeki işlemleri, her biri TEK bir sistem işlemi olan alt isteklere ayır. Her alt istek ayrı çalıştırılır; sırayı ve sonucu sen yönetirsin.
 
 Mevcut Özelleşmiş Ajanlar:
@@ -1216,7 +1215,7 @@ Planlama Kuralları:
             "  Önceki turda yapılmış işlemleri bu turda yapılmış gibi yeniden anlatma.\n"
             "- Sohbet devam ettiği için selamlamayla (\"Merhaba\" vb.) başlama.\n" + context
         ) if context else ""
-        prompt = f"""Sen kullanıcıyla doğrudan iletişim kuran kurumsal Asistansın.
+        prompt = f"""Sen kullanıcıyla doğrudan iletişim kuran kurumsal Asistansın. Bugünün tarihi: {today_text()} (Europe/Istanbul).
 Kullanıcının isteği tek tek işlemlere ayrıldı ve her işlem ilgili özelleşmiş ajana yaptırıldı.
 Aşağıda her işlemin raporu var. Kullanıcıyla yalnızca sen konuşursun.
 
@@ -1320,7 +1319,8 @@ Kurallar:
         if not plan.needs_agents or not plan.tasks:
             logger.info("[Asistan] Özelleşmiş ajan gerekmiyor, doğrudan yanıt üretiliyor.")
             prompt = (
-                f"Sen kurumsal bir asistansın. Şu alanlarda yardımcı olabilirsin:\n"
+                f"Sen kurumsal bir asistansın. Bugünün tarihi: {today_text()} (Europe/Istanbul). "
+                f"Şu alanlarda yardımcı olabilirsin:\n"
                 f"{AGENT_DIRECTORY_PROMPT}\n\n"
                 f"Kullanıcı mesajına kısa ve kibar bir Türkçe yanıt ver. Mesaj bir işlem istiyorsa ve "
                 f"bu işlem yukarıdaki alanlarda yoksa, yapamadığını açıkça söyle; işlemi yapmış veya "
