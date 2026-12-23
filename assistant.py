@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field, field_validator
 
 from config import get_router_llm
-from conversation import ConversationState
+from conversation import ConversationState, DoneAction
 from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import TOOL_DOMAINS
 from specialized_agent import (
@@ -66,9 +66,17 @@ class AgentTaskPlan(BaseModel):
     user_quotes: List[str] = Field(
         default_factory=list,
         description=(
-            "Kullanıcının mesajından (veya konuşma bağlamından) bu işlemle ilgili kısımların "
-            "KELİMESİ KELİMESİNE kopyası. Ajan değerleri yalnızca buradan ve önceki adımların "
-            "verisinden alır."
+            "Kullanıcının kendi sözlerinden (yeni mesaj veya önceki kullanıcı mesajları) bu işlemle "
+            "ilgili kısımların KELİMESİ KELİMESİNE kopyası. Asistanın yanıtları ve araç çıktıları "
+            "buraya yazılmaz. Ajan değerleri yalnızca buradan ve önceki adımların verisinden alır."
+        ),
+    )
+    context_refs: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Bu işlem önceki turlarda yapılmış bir işlemin sonucunu veya ayrıntısını kullanıyorsa "
+            "o işlemlerin <yapilmis_islemler> içindeki kimlikleri (ör. ['Y1']). Kod o işlemin ham "
+            "çıktısını ajana verir. Yoksa boş liste []."
         ),
     )
     search_queries: List[str] = Field(
@@ -98,7 +106,7 @@ class AgentTaskPlan(BaseModel):
         # Model koşulsuz işlemlerde null yazabiliyor.
         return "" if v is None else str(v).strip()
 
-    @field_validator("user_quotes", mode="before")
+    @field_validator("user_quotes", "context_refs", mode="before")
     @classmethod
     def _quotes_list(cls, v: Any) -> List[str]:
         # Model tek alıntıyı liste yerine düz metin veya null yazabiliyor.
@@ -174,6 +182,10 @@ class UserContext:
     full_message: str = ""                             # tüm mesaj: alıntı yoksa ana kaynak, karma modda
                                                        # alıntının altında yalnızca atıf çözmek için
     fallback_reason: str = ""                          # neden tüm mesaja düşüldü (boşsa düşülmedi)
+    # Çok turlu sohbette:
+    previous_messages: List[str] = field(default_factory=list)   # önceki kullanıcı mesajları (atıf için)
+    previous_results: List[str] = field(default_factory=list)    # atıf yapılan yapılmış işlemlerin ham çıktıları
+    notes: List[str] = field(default_factory=list)               # bilinmeyen kimlik, çıktıdan alıntı vb.
 
 
 @dataclass
@@ -360,15 +372,23 @@ Planlama Kuralları:
             return ""
         return f"""11. KONUŞMA BAĞLAMI: Aşağıdaki bloklar önceki turlardan gelen BAĞLAMDIR; yalnızca yeni
    mesajı anlamak için kullan. Planı YALNIZCA <kullanici_mesaji> içindeki yeni mesaja göre kur.
+   `user_quotes` yalnızca kullanıcının kendi sözlerini içerir: yeni mesaj, önceki "Kullanıcı:"
+   satırları ve işlemlerin "kullanıcının sözleri" kısımları. "Asistan:" satırlarını, talimatları ve
+   araç çıktılarını (=> sonrası) `user_quotes`'a yazma.
    a) Yeni mesaj <bekleyen_islemler> içindeki bir sorunun cevabıysa veya eksik bilgiyi veriyorsa, o
       işlemi yeniden planla: `user_quotes`'una o işlemin "kullanıcının sözleri" kısmını ve yeni
       mesajdaki cevabı kelimesi kelimesine kopyala. O işlemin tamamlanmasını bekleyen işlemleri de
       bağımlılıklarıyla birlikte aynı şekilde yeniden planla.
    b) <yapilmis_islemler> içindeki işlemleri kullanıcı açıkça yeniden istemedikçe TEKRAR planlama.
-      Yeni istek önceki bir sonucun değerini kullanıyorsa (ör. "bu durumu Kerem'e ilet"), o değerin
-      geçtiği çıktıyı `user_quotes`'a kelimesi kelimesine kopyala; aynı sorguyu yeniden planlama.
-   c) "onu", "aynı tarihe", "ona da" gibi atıflarda, atfın gösterdiği kısmı önceki konuşmadan
-      `user_quotes`'a kelimesi kelimesine kopyala.
+      Yeni istek yapılmış bir işlemin sonucunu veya ayrıntısını kullanıyorsa (ör. "bu durumu Kerem'e
+      ilet"), aynı sorguyu yeniden planlama; o işlemin köşeli parantezdeki kimliğini (ör. "Y1") yeni
+      alt isteğin `context_refs`'ine yaz. Çıktıyı kopyalama: kod o işlemin ham çıktısını ajana verir.
+      Kullanıcı yapılmış bir işlemin tekrarını açıkça istiyorsa yeni bir alt istek planla ve
+      `context_refs`'ine tekrarlanan işlemin kimliğini yaz.
+   c) "onu", "aynı tarihe", "ona da" gibi atıflarda: atıf önceki bir kullanıcı mesajındaki bir
+      değeri gösteriyorsa o kısmı `user_quotes`'a kelimesi kelimesine kopyala; yapılmış bir işlemin
+      çıktısını veya ayrıntısını (alıcı, içerik, sonuç) gösteriyorsa o işlemin kimliğini
+      `context_refs`'e yaz.
    d) Kullanıcı bekleyen işlemden vazgeçtiyse veya başka konuya geçtiyse o işlemi planlama.
    e) Yeni mesaj yalnızca teşekkür, onay veya önceki yanıt hakkında bir soruysa (işlem istemiyorsa)
       needs_agents=false ve tasks=[] döndür.
@@ -400,20 +420,20 @@ Planlama Kuralları:
                 {"task_id": "task_1", "agent_id": "it_agent",
                  "task_instruction": "Destek kaydının durumunu getir.",
                  "user_quotes": ["IT-4471 destek kaydımın durumuna bak"],
-                 "search_queries": ["destek kaydı durum takibi"], "depends_on": [], "condition": ""},
+                 "search_queries": ["destek kaydı durum takibi"], "depends_on": [], "condition": "", "context_refs": []},
                 {"task_id": "task_2", "agent_id": "mail_agent",
                  "task_instruction": "Destek kaydının durumunu e-postayla bildir.",
                  "user_quotes": ["sonucu tamer.oz@ornek.com.tr adresine bildir"],
-                 "search_queries": ["e-posta ile bilgilendirme"], "depends_on": ["task_1"], "condition": ""},
+                 "search_queries": ["e-posta ile bilgilendirme"], "depends_on": ["task_1"], "condition": "", "context_refs": []},
                 {"task_id": "task_3", "agent_id": "mail_agent",
                  "task_instruction": "E-postadaki ek dosyaları listele.",
                  "user_quotes": ["MSG-5512 numaralı mailde PDF eki varsa"],
-                 "search_queries": ["e-posta eklerini listeleme"], "depends_on": [], "condition": ""},
+                 "search_queries": ["e-posta eklerini listeleme"], "depends_on": [], "condition": "", "context_refs": []},
                 {"task_id": "task_4", "agent_id": "mail_agent",
                  "task_instruction": "E-postayı arşiv klasörüne kaldır.",
                  "user_quotes": ["MSG-5512 numaralı mailde PDF eki varsa o maili arşivle"],
                  "search_queries": ["e-postayı arşive kaldırma"], "depends_on": ["task_3"],
-                 "condition": "e-postada en az bir PDF eki varsa"},
+                 "condition": "e-postada en az bir PDF eki varsa", "context_refs": []},
             ],
         }
         return (
@@ -421,6 +441,8 @@ Planlama Kuralları:
             "markdown veya başka metin ekleme. agent_id yalnızca şunlardan biri olabilir: "
             "hr_agent, mail_agent, finance_agent, it_agent, office_agent.\n"
             "Sohbet mesajlarında: {\"needs_agents\": false, \"tasks\": []}\n"
+            "`context_refs` yalnızca sohbetin devamında, <yapilmis_islemler> kimlikleri için doldurulur; "
+            "aksi halde [] kalır.\n"
             "Örnek (\"IT-4471 destek kaydımın durumuna bak, sonucu tamer.oz@ornek.com.tr adresine "
             "bildir; MSG-5512 numaralı mailde PDF eki varsa o maili arşivle\" mesajı için):\n" + json.dumps(example, ensure_ascii=False, indent=2) + "\n"
         )
@@ -616,28 +638,72 @@ Planlama Kuralları:
             f"{[b.task_id for b in blocked]}",
         )
 
-    def user_context_for(self, task: AgentTaskPlan, user_query: str, context: str = "") -> UserContext:
+    def user_context_for(
+        self,
+        task: AgentTaskPlan,
+        user_query: str,
+        context: str = "",
+        conversation: Optional[ConversationState] = None,
+    ) -> UserContext:
         """
-        Ajanın göreceği kullanıcı sözleri. Planlayıcının alıntıları mesajda (veya konuşma
-        bağlamında) birebir geçiyorsa onlar verilir; planlayıcının talimata eklediği bir değer
-        böylece ajana ulaşmaz. Karma modda tüm mesaj da, yalnızca atıf çözmek için, alıntının
-        altında verilir. Alıntı yoksa veya bulunamazsa hiçbir şey engellenmez, ajan tüm mesajı
-        görür ve neden kaydedilir.
+        Ajanın göreceği kullanıcı sözleri. Planlayıcının alıntıları kullanıcının sözlerinde
+        birebir geçiyorsa onlar verilir; planlayıcının talimata eklediği bir değer böylece ajana
+        ulaşmaz. Karma modda tüm mesaj da, yalnızca atıf çözmek için, alıntının altında verilir.
+        Alıntı yoksa veya bulunamazsa hiçbir şey engellenmez, ajan tüm mesajı görür ve neden
+        kaydedilir.
+
+        Sohbetin devamında (conversation verilirse):
+        - Alıntılar yalnızca kullanıcının sözlerine (yeni mesaj, önceki kullanıcı mesajları,
+          saklanan alıntılar) karşı doğrulanır; asistan yanıtları ve planlayıcı metinleri sayılmaz.
+        - Planlayıcının context_refs'te verdiği yapılmış işlemlerin ham çıktıları ayrı bir
+          bölümde verilir. Bir araç çıktısından kopyalanmış "alıntı" da kullanıcının sözü
+          sayılmaz; o işlemin sonucu olarak bu bölüme taşınır.
+        - "quote" dışındaki modlarda önceki kullanıcı mesajları atıf çözmek için verilir.
         """
+        quotes = list(task.user_quotes)
+        notes: List[str] = []
+        refs: List[DoneAction] = []
+        previous_messages: List[str] = []
+        if conversation is not None:
+            refs, unknown = conversation.resolve_refs(task.context_refs)
+            if unknown:
+                notes.append(f"bilinmeyen işlem kimliği yok sayıldı: {unknown}")
+            source = f"{user_query}\n{conversation.user_words()}"
+            kept: List[str] = []
+            for q in quotes:
+                if quote_found(q, source):
+                    kept.append(q)
+                    continue
+                owner = next((d for d in conversation.done_actions()
+                              if quote_found(q, "\n".join(d.outputs))), None)
+                if owner is None:
+                    kept.append(q)
+                    continue
+                if owner not in refs:
+                    refs.append(owner)
+                notes.append(f"alıntı {owner.ref} çıktısından; kullanıcının sözleri yerine önceki işlem sonucu olarak verildi")
+            quotes = kept
+            previous_messages = conversation.previous_user_messages()
+        else:
+            source = f"{user_query}\n{context}"
+
+        base = dict(previous_results=[f"[{d.ref}] {d.instruction} => {o}" for d in refs for o in (d.outputs or ["-"])],
+                    notes=notes)
         if self.user_context == "none" or not user_query:
-            return UserContext()
+            return UserContext(**base)
+        with_msgs = dict(base, previous_messages=previous_messages)
         if self.user_context == "full":
-            return UserContext(full_message=user_query)
-        if not task.user_quotes:
-            return UserContext(full_message=user_query, fallback_reason="alıntı yok")
-        source = f"{user_query}\n{context}"
-        missing = [q for q in task.user_quotes if not quote_found(q, source)]
+            return UserContext(full_message=user_query, **with_msgs)
+        if not quotes:
+            return UserContext(full_message=user_query, fallback_reason="alıntı yok", **with_msgs)
+        missing = [q for q in quotes if not quote_found(q, source)]
         if missing:
             return UserContext(full_message=user_query,
-                               fallback_reason=f"alıntı mesajda bulunamadı: {missing[0][:60]!r}")
+                               fallback_reason=f"alıntı kullanıcının sözlerinde bulunamadı: {missing[0][:60]!r}",
+                               **with_msgs)
         if self.user_context == "mixed":
-            return UserContext(quotes=list(task.user_quotes), full_message=user_query)
-        return UserContext(quotes=list(task.user_quotes))
+            return UserContext(quotes=quotes, full_message=user_query, **with_msgs)
+        return UserContext(quotes=quotes, **base)
 
     async def _run_single(
         self,
@@ -645,6 +711,7 @@ Planlama Kuralları:
         completed: Dict[str, AgentExecutionResult],
         user_query: str = "",
         context: str = "",
+        conversation: Optional[ConversationState] = None,
     ) -> AgentExecutionResult:
         blocked = self._dependency_block(task, completed)
         if blocked is not None:
@@ -673,9 +740,12 @@ Planlama Kuralları:
             if agent is None:
                 return self._failed_result(task, "UNKNOWN_AGENT", notes[0] if notes else "Tanımsız ajan.")
 
-            uctx = self.user_context_for(task, user_query, context)
+            uctx = self.user_context_for(task, user_query, context, conversation)
             if uctx.fallback_reason:
                 logger.info(f"[Asistan] {task.task_id}: {uctx.fallback_reason}; ajan tüm mesajı görecek.")
+            for n in uctx.notes:
+                logger.info(f"[Asistan] {task.task_id}: {n}")
+            notes = notes + uctx.notes
             run_kwargs = dict(
                 task_id=task.task_id,
                 task_instruction=task.task_instruction,
@@ -686,6 +756,8 @@ Planlama Kuralları:
                 user_message=uctx.full_message,
                 user_quotes=uctx.quotes,
                 condition=task.condition,
+                previous_results="\n".join(f"- {line}" for line in uctx.previous_results),
+                previous_user_messages=uctx.previous_messages,
             )
             result = await agent.run(tools=tools, notes=notes, primary_tools=primary, **run_kwargs)
 
@@ -734,7 +806,8 @@ Planlama Kuralları:
         return target, tools, note, primary_tools_of(retrieval, {t.name for t in tools})
 
     async def _execute_plan(
-        self, plan: AssistantPlan, user_query: str = "", context: str = ""
+        self, plan: AssistantPlan, user_query: str = "", context: str = "",
+        conversation: Optional[ConversationState] = None,
     ) -> List[AgentExecutionResult]:
         tasks, problems = self._validate_plan(plan)
         order = [t.task_id for t in tasks]
@@ -758,7 +831,7 @@ Planlama Kuralları:
             mode = "PARALEL" if len(ready) > 1 else "TEKİL"
             logger.info(f"\n[Asistan | Dalga {wave_no} - {mode}] Alt istekler: {[(t.task_id, t.agent_id) for t in ready]}")
 
-            results = await asyncio.gather(*[self._run_single(t, completed, user_query, context) for t in ready])
+            results = await asyncio.gather(*[self._run_single(t, completed, user_query, context, conversation) for t in ready])
             for t, res in zip(ready, results):
                 completed[t.task_id] = res
                 pending.pop(t.task_id, None)
@@ -939,11 +1012,12 @@ Kurallar:
         logger.info(f"[Asistan] {len(plan.tasks)} alt istek planlandı:")
         for t in plan.tasks:
             deps = f" | bağımlılık={t.depends_on}" if t.depends_on else ""
-            cond = f" | koşul={t.condition!r}" if t.condition else ""
+            cond = (f" | koşul={t.condition!r}" if t.condition else "") + \
+                   (f" | önceki_işlem={t.context_refs}" if t.context_refs else "")
             logger.info(f"  - {t.task_id} -> {t.agent_id} | {t.task_instruction} | "
                         f"alıntı={t.user_quotes} | search_queries={t.search_queries}{deps}{cond}")
 
-        results = await self._execute_plan(plan, user_query, plan_ctx)
+        results = await self._execute_plan(plan, user_query, plan_ctx, conversation)
         response = await self._synthesize_final_response(user_query, results, last_ctx)
         return AssistantRun(response=response, plan=plan, results=results)
 

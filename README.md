@@ -10,7 +10,9 @@
    - Araç araması ajanın kendi alanında yapılır, en iyi 4 aday ajana bağlanır (`retriever.DEFAULT_AGENT_TOP_K`).
    - Ajan aracı çağırır, eksik bilgiyi sorar, uygun araç olmadığını söyler veya koşulun sağlanmadığını bildirir.
 4. **Sentez** (1 LLM çağrısı): sonuçlar tek bir Türkçe yanıtta birleştirilir. Değerler yalnızca ham araç çıktılarından alınır.
-5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir.
+5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir. Önceki turlardan ajana iki ayrı kanal gider:
+   - *Kullanıcının sözleri*: alıntılar yalnızca kullanıcının kendi sözlerine (yeni mesaj, önceki kullanıcı mesajları, işlemlerin saklanan alıntıları) karşı doğrulanır. Asistanın yanıtları, planlayıcının talimat ve koşul metinleri, ajanın soruları ve araç çıktıları alıntı sayılmaz; böylece planlayıcının eklediği bir değer çok turda da ajana "kullanıcının sözü" olarak ulaşmaz. Karma ve tam modda önceki kullanıcı mesajları da, yalnızca atıf çözmek için, ayrı bir bölümde verilir.
+   - *Yapılmış işlemlerin sonucu*: her yapılmış işlemin bir kimliği vardır (`Y1`, `Y2` ...). Yeni istek önceki bir sonucu ya da ayrıntısını kullanıyorsa planlayıcı çıktıyı kopyalamaz, kimliği `context_refs`'e yazar; kod o işlemin ham ve kesilmemiş çıktısını ajana "önceki turlarda yapılmış işlemlerin sonucu" bölümünde verir. Planlayıcı yine de bir araç çıktısını alıntı diye yazarsa o metin kullanıcının sözü sayılmaz, ilgili işlemin sonucu olarak bu bölüme taşınır.
 
 ## Dosyalar
 

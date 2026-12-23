@@ -6,10 +6,18 @@ Durum yalnızca bellekte tutulur. Planlayıcıya kısa bir bağlam metni olarak
 verilir; planlayıcı yeni mesajı bu bağlamla yorumlar (ör. bekleyen bir sorunun
 cevabıysa ilgili işlemi yeniden planlar). Bekleyen ve yapılmış işlemler kullanıcının
 o işle ilgili sözlerini (alıntılarını) taşır; planlayıcı yeni planda bunları kopyalar.
+
+Önceki turlardan ajana iki ayrı kanal gider:
+- Kullanıcının sözleri: planlayıcının alıntıları yalnızca kullanıcının kendi sözlerine
+  (önceki kullanıcı mesajları ve saklanan alıntılar) karşı doğrulanır. Asistanın yanıtları,
+  planlayıcının talimat/koşul metinleri ve ajanın soruları alıntı kaynağı değildir.
+- Yapılmış işlemlerin sonucu: her yapılmış işlemin bir kimliği vardır (Y1, Y2 ...).
+  Planlayıcı çıktıyı kopyalamaz, yalnızca kimliği yazar (context_refs); kod o işlemin
+  ham ve kesilmemiş çıktısını ajana ayrı bir bölümde verir.
 """
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:  # döngüsel import olmasın
     from assistant import AssistantRun
@@ -36,8 +44,9 @@ def _quotes_text(quotes: List[str]) -> str:
 @dataclass
 class DoneAction:
     instruction: str
-    outputs: List[str]
+    outputs: List[str]                                 # ham araç çıktıları (kesilmeden saklanır)
     quotes: List[str] = field(default_factory=list)   # kullanıcının bu işle ilgili sözleri
+    ref: str = ""                                      # planlayıcının atıf kimliği (Y1, Y2 ...)
 
 
 @dataclass
@@ -63,6 +72,12 @@ class Turn:
 @dataclass
 class ConversationState:
     turns: List[Turn] = field(default_factory=list)
+    done_count: int = 0     # yapılmış işlem kimlikleri sohbet boyunca tekrar etmesin diye
+
+    @property
+    def recent(self) -> List[Turn]:
+        """Planlayıcının gördüğü turlar."""
+        return self.turns[-MAX_CONTEXT_TURNS:]
 
     @property
     def pending(self) -> List[PendingAction]:
@@ -84,7 +99,9 @@ class ConversationState:
             task = plan_tasks.get(res.task_id)
             quotes = list(task.user_quotes) if task else []
             if res.success:
-                done.append(DoneAction(res.task_instruction, res.verified_outputs(), quotes))
+                self.done_count += 1
+                done.append(DoneAction(res.task_instruction, res.verified_outputs(), quotes,
+                                       ref=f"Y{self.done_count}"))
             elif res.error_code in PENDING_CODES:
                 deps = task.depends_on if task else []
                 pending.append(PendingAction(
@@ -107,7 +124,7 @@ class ConversationState:
         """Planlayıcı promptuna eklenen bağlam. Boş sohbette boş döner."""
         if not self.turns:
             return ""
-        recent = self.turns[-MAX_CONTEXT_TURNS:]
+        recent = self.recent
         parts = ["<onceki_konusma>"]
         for t in recent:
             parts.append(f"Kullanıcı: {_clip(t.user, MAX_REPLY_CHARS)}")
@@ -120,7 +137,7 @@ class ConversationState:
             for d in done:
                 outs = " | ".join(_clip(o, MAX_OUTPUT_CHARS) for o in d.outputs) or "-"
                 said = f" (kullanıcının sözleri: {_quotes_text(d.quotes)})" if d.quotes else ""
-                parts.append(f"- {d.instruction}{said} => {outs}")
+                parts.append(f"- [{d.ref}] {d.instruction}{said} => {outs}")
             parts.append("</yapilmis_islemler>")
 
         if self.pending:
@@ -140,6 +157,45 @@ class ConversationState:
                 parts.append(line)
             parts.append("</bekleyen_islemler>")
         return "\n".join(parts)
+
+    # ------------------------------------------------------------ ajan kanalları
+
+    def user_words(self) -> str:
+        """
+        Alıntı doğrulama kaynağı: yalnızca kullanıcının kendi sözleri (planlayıcının gördüğü
+        turlardaki kullanıcı mesajları ve yapılmış/bekleyen işlemlerin saklanan alıntıları).
+        Asistan yanıtları, talimatlar, koşullar, sorular ve araç çıktıları dahil DEĞİLDİR.
+        """
+        parts: List[str] = []
+        for t in self.recent:
+            parts.append(t.user)
+            for d in t.done:
+                parts.extend(d.quotes)
+        for p in self.pending:
+            parts.extend(p.quotes)
+        return "\n".join(parts)
+
+    def previous_user_messages(self) -> List[str]:
+        """Planlayıcının gördüğü turlardaki kullanıcı mesajları (eskiden yeniye)."""
+        return [t.user for t in self.recent]
+
+    def done_actions(self) -> List[DoneAction]:
+        """Planlayıcının gördüğü (kimliği bağlamda yazan) yapılmış işlemler."""
+        return [d for t in self.recent for d in t.done]
+
+    def resolve_refs(self, refs: List[str]) -> Tuple[List[DoneAction], List[str]]:
+        """Kimlikleri yapılmış işlemlere çevirir. Döner: (bulunanlar, bilinmeyen kimlikler)."""
+        by_ref = {d.ref.upper(): d for d in self.done_actions()}
+        found: List[DoneAction] = []
+        unknown: List[str] = []
+        for r in refs:
+            key = str(r).strip().strip("[]").upper()
+            d = by_ref.get(key)
+            if d is None:
+                unknown.append(str(r))
+            elif d not in found:
+                found.append(d)
+        return found, unknown
 
     def last_exchange(self) -> str:
         """Sentez ve sohbet yanıtı için yalnızca son tur (kısa bağlam)."""

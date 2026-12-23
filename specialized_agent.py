@@ -519,8 +519,14 @@ ZORUNLU YÜRÜTME KURALLARI:
         user_message: str = "",
         dependency_context: str = "",
         user_quotes: Optional[List[str]] = None,
+        previous_results: str = "",
+        previous_user_messages: Optional[List[str]] = None,
     ) -> str:
-        """Ajana giden kullanıcı mesajı. Eval de aynı metni kullansın diye ayrı tutulur."""
+        """
+        Ajana giden kullanıcı mesajı. Eval de aynı metni kullansın diye ayrı tutulur.
+        previous_results / previous_user_messages yalnızca sohbetin devamında doludur:
+        planlayıcının atıf yaptığı yapılmış işlemlerin ham çıktıları ve önceki kullanıcı mesajları.
+        """
         user_payload = f"GÖREV:\n{task_instruction}"
         if condition:
             user_payload += (
@@ -534,7 +540,7 @@ ZORUNLU YÜRÜTME KURALLARI:
             user_payload += (
                 "\n\nKULLANICININ BU İŞLE İLGİLİ SÖZLERİ (mesajından birebir alıntı; ana kaynak). "
                 "Olgusal değerleri (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, numara, "
-                f"ay/yıl) {source} ve önceki adımların verisinden al; GÖREV metninde olup "
+                f"ay/yıl) {source} ve önceki adımların/işlemlerin verisinden al; GÖREV metninde olup "
                 "kullanıcının sözlerinde olmayan bir değeri kullanma:\n"
                 + "\n".join(f"- \"{q}\"" for q in user_quotes)
             )
@@ -552,9 +558,22 @@ ZORUNLU YÜRÜTME KURALLARI:
                 "plaka, kat, isim, adres, konu- tamamlamak için kullan; mesajdaki diğer işler "
                 "başka adımlara verildi, onları yapma):\n" + user_message.strip()
             )
+        if previous_user_messages:
+            user_payload += (
+                "\n\nKULLANICININ BU SOHBETTEKİ ÖNCEKİ MESAJLARI (eskiden yeniye; yalnızca atıf çözmek için: "
+                "bu işteki bir atıf -ör. \"o adrese\", \"aynı günlere\"- önceki bir mesajdaki değeri "
+                "gösteriyorsa değeri buradan al. Bu mesajlardaki işler önceki turlarda ele alındı; onları "
+                "yapma):\n" + "\n".join(f"- \"{m.strip()}\"" for m in previous_user_messages if m.strip())
+            )
         if dependency_context:
             user_payload += (
                 "\n\nÖNCEKİ ADIMLARDAN GELEN VERİ (araçların ham çıktıları):\n" + dependency_context
+            )
+        if previous_results:
+            user_payload += (
+                "\n\nÖNCEKİ TURLARDA YAPILMIŞ İŞLEMLERİN SONUCU (araçların ham çıktıları; kullanıcı bu "
+                "işte bunlara atıf yapıyor. Bu işin değerlerini -sonuç, alıcı, konu, içerik- gerekiyorsa "
+                "buradan al; yalnızca GÖREV'i yap):\n" + previous_results
             )
         return user_payload
 
@@ -574,6 +593,8 @@ ZORUNLU YÜRÜTME KURALLARI:
         condition: str = "",
         primary_tools: Optional[Set[str]] = None,
         user_quotes: Optional[List[str]] = None,
+        previous_results: str = "",
+        previous_user_messages: Optional[List[str]] = None,
     ) -> AgentExecutionResult:
         """
         Tek bir alt isteği yürütür.
@@ -643,7 +664,8 @@ ZORUNLU YÜRÜTME KURALLARI:
             logger.info(f" [{self.title}] Domain dışı araçlar bağlandı: {foreign}")
 
         user_payload = self.build_user_payload(
-            task_instruction, condition, user_message, dependency_context, user_quotes
+            task_instruction, condition, user_message, dependency_context, user_quotes,
+            previous_results, previous_user_messages,
         )
 
         messages = [
