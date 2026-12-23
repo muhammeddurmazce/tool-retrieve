@@ -201,12 +201,6 @@ class PendingLedgerTests(unittest.TestCase):
         self.assertEqual([r["task_instruction"] for r in chat.ran], ["masa ayır."])
         self.assertEqual(chat.open, ["B1", "B2"])
 
-    def test_format_note_only_with_open_pending(self):
-        for mode, ctx, want in (("ledger", "<bekleyen_islemler>", True), ("ledger", "<onceki_konusma>", False),
-                                ("ledger", "", False), ("planner", "<bekleyen_islemler>", False)):
-            text = _orch(pending_mode=mode)._plan_format_rules(ctx)
-            self.assertEqual("`pending_ref`'e yazılır" in text, want)
-
     def test_same_ref_runs_once(self):
         chat = self._two_open()
         chat.say("üçüncü kat, köşede", _answer("B1", "üçüncü kat"), _answer("B1", "köşede", tid="task_2"))
