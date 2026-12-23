@@ -14,13 +14,22 @@ o işle ilgili sözlerini (alıntılarını) taşır; planlayıcı yeni planda b
 - Yapılmış işlemlerin sonucu: her yapılmış işlemin bir kimliği vardır (Y1, Y2 ...).
   Planlayıcı çıktıyı kopyalamaz, yalnızca kimliği yazar (context_refs); kod o işlemin
   ham ve kesilmemiş çıktısını ajana ayrı bir bölümde verir.
+
+Bekleyen işlemler (pending_mode="ledger") kodda kalıcıdır ve onların da kimliği vardır (B1, B2 ...):
+planlayıcı yalnızca "bu mesaj B1'i cevaplıyor" (pending_ref) veya "kullanıcı B1'den vazgeçti"
+(cancelled_pending) der. Ajanı, talimatı ve önceki alıntıları kod geri yükler; planda anılmayan
+bekleyen açık kalır, MAX_CONTEXT_TURNS tur boyunca hiç ele alınmazsa düşer.
 """
 
+import logging
+import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Set, Tuple
 
 if TYPE_CHECKING:  # döngüsel import olmasın
-    from assistant import AssistantRun
+    from assistant import AgentTaskPlan, AssistantRun
+
+logger = logging.getLogger(__name__)
 
 # Bağlam bilinçli olarak kısa tutulur: uzun geçmiş planlayıcıyı yavaşlatır ve
 # eski işlemleri yeniden planlama riskini artırır.
@@ -41,6 +50,25 @@ def _quotes_text(quotes: List[str]) -> str:
     return " / ".join(f'"{_clip(q, MAX_OUTPUT_CHARS)}"' for q in quotes)
 
 
+def _fold_for_quote(text: str) -> str:
+    """Alıntı karşılaştırması için: Türkçe küçük harf, tırnaklar atılır, boşluklar tek."""
+    text = text.replace("İ", "i").replace("I", "ı").casefold()
+    text = re.sub(r"[\"'“”‘’`«»]", "", text)
+    return " ".join(text.split())
+
+
+def quote_found(quote: str, source: str) -> bool:
+    """
+    Alıntı kaynakta (kullanıcı mesajı + konuşma bağlamı) birebir geçiyor mu?
+    Büyük/küçük harf, tırnak ve boşluk farkı yok sayılır; baştaki ve sondaki noktalama
+    atılır. "..." ile bölünmüş alıntının her parçası ayrı aranır.
+    """
+    src = _fold_for_quote(source)
+    pieces = [p.strip(" .,;:!?-") for p in re.split(r"\.\.\.|…", _fold_for_quote(quote))]
+    pieces = [p for p in pieces if p]
+    return bool(pieces) and all(p in src for p in pieces)
+
+
 @dataclass
 class DoneAction:
     instruction: str
@@ -59,6 +87,12 @@ class PendingAction:
     missing: List[str] = field(default_factory=list)
     waits_for: List[str] = field(default_factory=list)   # beklediği işlemlerin talimatları
     quotes: List[str] = field(default_factory=list)      # kullanıcının bu işle ilgili sözleri
+    # Kalıcı kayıt (pending_mode="ledger"):
+    ref: str = ""                                        # planlayıcının atıf kimliği (B1, B2 ...)
+    search_queries: List[str] = field(default_factory=list)
+    waits_for_refs: List[str] = field(default_factory=list)   # beklediği işlemlerin B kimlikleri
+    done_refs: List[str] = field(default_factory=list)   # verisini kullandığı yapılmış işlemler (Y kimlikleri)
+    last_turn: int = 0                                   # en son ele alındığı tur
 
 
 @dataclass
@@ -73,6 +107,8 @@ class Turn:
 class ConversationState:
     turns: List[Turn] = field(default_factory=list)
     done_count: int = 0     # yapılmış işlem kimlikleri sohbet boyunca tekrar etmesin diye
+    pending_count: int = 0  # bekleyen işlem kimlikleri için aynısı
+    open_pending: List[PendingAction] = field(default_factory=list)   # record() günceller
 
     @property
     def recent(self) -> List[Turn]:
@@ -81,20 +117,27 @@ class ConversationState:
 
     @property
     def pending(self) -> List[PendingAction]:
-        """Yalnızca son turun bekleyen işlemleri geçerlidir; kullanıcı konuyu
-        değiştirirse bir sonraki turda düşerler."""
-        return self.turns[-1].pending if self.turns else []
+        """Açık bekleyen işlemler. keep_pending=False ile kaydedilen turlarda yalnızca son
+        turun bekleyenleri geçerlidir (planlayıcı yeniden planlamazsa bir sonraki turda düşerler)."""
+        return self.open_pending
 
     def is_empty(self) -> bool:
         return not self.turns
 
     # ------------------------------------------------------------ kayıt
 
-    def record(self, user_query: str, run: "AssistantRun") -> Turn:
+    def record(self, user_query: str, run: "AssistantRun", keep_pending: bool = True) -> Turn:
+        """
+        Turu kaydeder. keep_pending=True: bekleyen işlemler kalıcı kayda işlenir
+        (_update_open_pending). False: eski davranış, yalnızca bu turun bekleyenleri kalır.
+        """
         plan_tasks = {t.task_id: t for t in (run.plan.tasks if run.plan else [])}
         by_id = {r.task_id: r for r in run.results}
         done: List[DoneAction] = []
         pending: List[PendingAction] = []
+        pending_by_task: Dict[str, PendingAction] = {}
+        done_ref: Dict[str, str] = {}
+        said = f"{user_query}\n{self.user_words()}"
         for res in run.results:
             task = plan_tasks.get(res.task_id)
             quotes = list(task.user_quotes) if task else []
@@ -102,8 +145,13 @@ class ConversationState:
                 self.done_count += 1
                 done.append(DoneAction(res.task_instruction, res.verified_outputs(), quotes,
                                        ref=f"Y{self.done_count}"))
+                done_ref[res.task_id] = done[-1].ref
             elif res.error_code in PENDING_CODES:
                 deps = task.depends_on if task else []
+                if keep_pending:
+                    # Saklanan alıntılar sonraki turda kullanıcının sözü sayılır; planlayıcının
+                    # uydurduğu bir alıntı buradan aklanmasın.
+                    quotes = [q for q in quotes if quote_found(q, said)] or [user_query]
                 pending.append(PendingAction(
                     instruction=res.task_instruction,
                     agent_id=res.agent_id,
@@ -113,15 +161,85 @@ class ConversationState:
                     missing=[x for m in res.missing_info for x in m.get("missing", [])],
                     waits_for=[by_id[d].task_instruction for d in deps if d in by_id],
                     quotes=quotes,
+                    search_queries=list(task.search_queries) if task else [],
                 ))
+                pending_by_task[res.task_id] = pending[-1]
         turn = Turn(user=user_query, assistant=run.response, done=done, pending=pending)
         self.turns.append(turn)
+        if keep_pending:
+            self._update_open_pending(run, plan_tasks, pending_by_task, done_ref)
+        else:
+            self.open_pending = pending
         return turn
+
+    def _update_open_pending(
+        self, run: "AssistantRun", plan_tasks: Dict[str, "AgentTaskPlan"],
+        pending_by_task: Dict[str, PendingAction], done_ref: Dict[str, str],
+    ) -> None:
+        """
+        Kalıcı kaydı bu turun sonucuna göre günceller:
+        - vazgeçilen veya bu tur çalışıp sonuçlanan (yapıldı, yapılamadı, koşulu sağlanmadı) kapanır;
+        - yine bilgi bekleyen aynı kimlikle güncellenir;
+        - planda anılmayan açık kalır, MAX_CONTEXT_TURNS tur ele alınmadıysa düşer;
+        - yeni bekleyen yeni kimlik alır.
+        """
+        now = len(self.turns)
+        closed = set(run.plan.cancelled_pending) if run.plan else set()
+        updated: Dict[str, PendingAction] = {}
+        added: List[PendingAction] = []
+        for res in run.results:
+            task = plan_tasks.get(res.task_id)
+            ref = task.pending_ref if task else ""
+            p = pending_by_task.get(res.task_id)
+            if p is None:
+                if ref:
+                    closed.add(ref)
+                continue
+            if ref:
+                p.ref = ref
+                updated[ref] = p
+            else:
+                self.pending_count += 1
+                p.ref = f"B{self.pending_count}"
+                added.append(p)
+            p.last_turn = now
+        # Bağımlılıklar: beklenen işlem ya açık bir bekleyendir ya da bu tur yapılmıştır.
+        for tid, p in pending_by_task.items():
+            task = plan_tasks.get(tid)
+            if task is None:
+                continue
+            p.waits_for_refs = [pending_by_task[d].ref for d in task.depends_on if d in pending_by_task]
+            p.done_refs = list(dict.fromkeys(
+                [*task.context_refs, *(done_ref[d] for d in task.depends_on if d in done_ref)]))
+
+        kept: List[PendingAction] = []
+        for old in self.open_pending:
+            if old.ref in updated:
+                kept.append(updated[old.ref])
+            elif old.ref in closed:
+                continue
+            elif now - old.last_turn >= MAX_CONTEXT_TURNS:
+                logger.info(f"[Sohbet] {old.ref} {MAX_CONTEXT_TURNS} tur ele alınmadı, düştü: {old.instruction}")
+            else:
+                kept.append(old)
+        self.open_pending = kept + added
+
+    def expand_refs(self, refs: List[str]) -> Set[str]:
+        """Verilen bekleyenler ve (dolaylı olarak) onları bekleyen diğer bekleyenler."""
+        found = set(refs)
+        while True:
+            more = {p.ref for p in self.open_pending if found & set(p.waits_for_refs)} - found
+            if not more:
+                return found
+            found |= more
 
     # ------------------------------------------------------------ bağlam
 
-    def planner_context(self) -> str:
-        """Planlayıcı promptuna eklenen bağlam. Boş sohbette boş döner."""
+    def planner_context(self, pending_refs: bool = True) -> str:
+        """
+        Planlayıcı promptuna eklenen bağlam. Boş sohbette boş döner.
+        pending_refs: bekleyen işlemler kimlikleriyle (B1 ...) yazılsın mı.
+        """
         if not self.turns:
             return ""
         recent = self.recent
@@ -143,7 +261,7 @@ class ConversationState:
         if self.pending:
             parts.append("<bekleyen_islemler>")
             for p in self.pending:
-                line = f"- [{p.agent_id}] {p.instruction}"
+                line = (f"- [{p.ref}] " if pending_refs else "- ") + f"[{p.agent_id}] {p.instruction}"
                 if p.quotes:
                     line += f" | kullanıcının sözleri: {_quotes_text(p.quotes)}"
                 if p.condition:
@@ -184,8 +302,12 @@ class ConversationState:
         return [d for t in self.recent for d in t.done]
 
     def resolve_refs(self, refs: List[str]) -> Tuple[List[DoneAction], List[str]]:
-        """Kimlikleri yapılmış işlemlere çevirir. Döner: (bulunanlar, bilinmeyen kimlikler)."""
-        by_ref = {d.ref.upper(): d for d in self.done_actions()}
+        """
+        Kimlikleri yapılmış işlemlere çevirir. Döner: (bulunanlar, bilinmeyen kimlikler).
+        Bağlamdan çıkmış turlara da bakılır: uzun süre açık kalan bir bekleyen, verisini
+        kullandığı eski işlemi kaybetmesin.
+        """
+        by_ref = {d.ref.upper(): d for t in self.turns for d in t.done}
         found: List[DoneAction] = []
         unknown: List[str] = []
         for r in refs:

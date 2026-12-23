@@ -3,12 +3,12 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from config import get_router_llm
-from conversation import ConversationState, DoneAction
+from conversation import ConversationState, DoneAction, PendingAction, quote_found
 from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import TOOL_DOMAINS
 from specialized_agent import (
@@ -48,6 +48,11 @@ AGENT_DIRECTORY_PROMPT = """
 """.strip()
 
 
+def _ref_key(value: Any) -> str:
+    """'[b1]' -> 'B1'; boş veya null -> ''."""
+    return "" if value is None else str(value).strip().strip("[]").strip().upper()
+
+
 class AgentTaskPlan(BaseModel):
     """
     Tek bir alt istek: TEK bir sistem işlemi. Her alt istek kendi araç
@@ -56,8 +61,17 @@ class AgentTaskPlan(BaseModel):
     """
 
     task_id: str = Field(description="Benzersiz alt istek kimliği (ör. 'task_1', 'task_2').")
-    agent_id: AgentId = Field(description="Bu alt isteği yürütecek özelleşmiş ajanın kimliği.")
+    pending_ref: str = Field(
+        default="",
+        description=(
+            "Yeni mesaj <bekleyen_islemler> içindeki bir işlemi cevaplıyorsa o işlemin kimliği (ör. 'B1'); "
+            "ajan, talimat ve önceki sözler o kayıttan alınır. Yoksa boş bırak."
+        ),
+    )
+    agent_id: Union[AgentId, Literal[""]] = Field(
+        default="", description="Bu alt isteği yürütecek özelleşmiş ajanın kimliği.")
     task_instruction: str = Field(
+        default="",
         description=(
             "Yapılacak tek işlemi tarif eden kısa talimat. Değer (tarih, isim, adres, tutar, numara, "
             "dönem) içermez; değerler user_quotes'tan okunur."
@@ -101,6 +115,18 @@ class AgentTaskPlan(BaseModel):
         ),
     )
 
+    @field_validator("pending_ref", mode="before")
+    @classmethod
+    def _pending_ref_text(cls, v: Any) -> str:
+        return _ref_key(v)
+
+    @model_validator(mode="after")
+    def _agent_and_instruction_required(self) -> "AgentTaskPlan":
+        # Yalnızca bekleyen bir işlemi sürdüren alt istekte boş kalabilirler; kod kayıttan doldurur.
+        if not self.pending_ref and not (self.agent_id and self.task_instruction.strip()):
+            raise ValueError("agent_id ve task_instruction zorunludur (pending_ref verilmedi)")
+        return self
+
     @field_validator("condition", mode="before")
     @classmethod
     def _condition_text(cls, v: Any) -> str:
@@ -126,6 +152,17 @@ class AssistantPlan(BaseModel):
         default_factory=list,
         description="Alt isteklerin listesi; her biri tek bir işlem.",
     )
+    cancelled_pending: List[str] = Field(
+        default_factory=list,
+        description="Kullanıcının açıkça vazgeçtiği bekleyen işlemlerin kimlikleri (ör. ['B1']). Yoksa [].",
+    )
+
+    @field_validator("cancelled_pending", mode="before")
+    @classmethod
+    def _cancelled_list(cls, v: Any) -> List[str]:
+        if v is None:
+            return []
+        return [k for k in (_ref_key(x) for x in ([v] if isinstance(v, str) else v)) if k]
 
 
 class PlanningError(RuntimeError):
@@ -133,6 +170,7 @@ class PlanningError(RuntimeError):
 
 
 USER_CONTEXT_MODES = ("mixed", "quote", "full", "none")
+PENDING_MODES = ("ledger", "planner")
 SEARCH_SOURCES = ("both", "instruction", "planner")
 NO_TOOL_RECOVERY_MODES = ("replan", "global", "off")
 # Ajanın hiç gerçek araç çalıştırmadan "bu işi yapamam" dediği sonuç kodları.
@@ -143,25 +181,6 @@ def is_no_tool_result(res: AgentExecutionResult) -> bool:
     """Ajan hiçbir gerçek araç çalıştırmadan uygun araç olmadığını bildirdi mi?"""
     return (not res.success and res.error_code in NO_TOOL_CODES
             and not any(r.is_real_call for r in res.execution_records))
-
-
-def _fold_for_quote(text: str) -> str:
-    """Alıntı karşılaştırması için: Türkçe küçük harf, tırnaklar atılır, boşluklar tek."""
-    text = text.replace("İ", "i").replace("I", "ı").casefold()
-    text = re.sub(r"[\"'“”‘’`«»]", "", text)
-    return " ".join(text.split())
-
-
-def quote_found(quote: str, source: str) -> bool:
-    """
-    Alıntı kaynakta (kullanıcı mesajı + konuşma bağlamı) birebir geçiyor mu?
-    Büyük/küçük harf, tırnak ve boşluk farkı yok sayılır; baştaki ve sondaki noktalama
-    atılır. "..." ile bölünmüş alıntının her parçası ayrı aranır.
-    """
-    src = _fold_for_quote(source)
-    pieces = [p.strip(" .,;:!?-") for p in re.split(r"\.\.\.|…", _fold_for_quote(quote))]
-    pieces = [p for p in pieces if p]
-    return bool(pieces) and all(p in src for p in pieces)
 
 
 def best_foreign_gap(retrieval: ToolRetrievalResult, own_domain: str) -> Optional[Tuple[str, float, str]]:
@@ -249,6 +268,7 @@ class AssistantOrchestrator:
         domain_fallback: bool = False,
         domain_min_score: bool = False,
         search_source: str = "both",
+        pending_mode: str = "ledger",
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -316,6 +336,13 @@ class AssistantOrchestrator:
         if search_source not in SEARCH_SOURCES:
             raise ValueError(f"search_source şunlardan biri olmalı: {SEARCH_SOURCES}")
         self.search_source = search_source
+        # Kullanıcıdan bilgi bekleyen işlemler turlar arasında nasıl taşınır:
+        #   "ledger":  (varsayılan) kodda kalıcı kayıt (ConversationState.open_pending). Planlayıcı
+        #              yalnızca kimlik yazar (pending_ref, cancelled_pending); bkz. apply_pending.
+        #   "planner": eski davranış. Planlayıcı bekleyen işlemi baştan yazar; yazmadığı kaybolur.
+        if pending_mode not in PENDING_MODES:
+            raise ValueError(f"pending_mode şunlardan biri olmalı: {PENDING_MODES}")
+        self.pending_mode = pending_mode
         if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:
             raise ValueError(f"no_tool_recovery şunlardan biri olmalı: {NO_TOOL_RECOVERY_MODES}")
         self.no_tool_recovery = no_tool_recovery
@@ -452,21 +479,41 @@ Planlama Kuralları:
 {feedback}
 """
 
-    @staticmethod
-    def _context_rules(context: str) -> str:
+    def _pending_rules(self) -> Tuple[str, str]:
+        """Bağlam kuralının bekleyen işlemlerle ilgili maddeleri: (a, d)."""
+        if self.pending_mode == "planner":
+            return (
+                """   a) Yeni mesaj <bekleyen_islemler> içindeki bir sorunun cevabıysa veya eksik bilgiyi veriyorsa, o
+      işlemi yeniden planla: `user_quotes`'una o işlemin "kullanıcının sözleri" kısmını ve yeni
+      mesajdaki cevabı kelimesi kelimesine kopyala. O işlemin tamamlanmasını bekleyen işlemleri de
+      bağımlılıklarıyla birlikte aynı şekilde yeniden planla.
+""",
+                """   d) Kullanıcı bekleyen işlemden vazgeçtiyse veya başka konuya geçtiyse o işlemi planlama.
+""")
+        return (
+            """   a) Yeni mesaj <bekleyen_islemler> içindeki bir sorunun cevabıysa veya eksik bilgiyi veriyorsa o
+      işlemi baştan yazma. Alt istekte yalnızca `task_id`, `pending_ref` (o işlemin köşeli parantezdeki
+      kimliği) ve `user_quotes` (yeni mesajdaki cevabın kelimesi kelimesine kopyası) bulunsun, ör.
+      {"task_id": "task_1", "pending_ref": "B1", "user_quotes": ["dördüncü kat"]}. Ajanı, talimatı ve
+      önceki sözleri kod ekler; onu bekleyen işlemleri de kod çalıştırır, onları yazma. Mesaj birden
+      fazla bekleyen işlemi cevaplıyorsa her biri için ayrı alt istek yaz.
+""",
+            """   d) Kullanıcı bekleyen bir işlemden açıkça vazgeçtiyse kimliğini en üstteki `cancelled_pending`
+      listesine yaz (ör. "cancelled_pending": ["B1"]). Yeni mesajın değinmediği bekleyen işlemleri ne
+      plana ne bu listeye yaz; onlar açık kalır.
+""")
+
+    def _context_rules(self, context: str) -> str:
         """Sohbetin devamındaysa bağlam kuralı ve bağlam bloğu; ilk mesajda boş."""
         if not context:
             return ""
+        rule_a, rule_d = self._pending_rules()
         return f"""11. KONUŞMA BAĞLAMI: Aşağıdaki bloklar önceki turlardan gelen BAĞLAMDIR; yalnızca yeni
    mesajı anlamak için kullan. Planı YALNIZCA <kullanici_mesaji> içindeki yeni mesaja göre kur.
    `user_quotes` yalnızca kullanıcının kendi sözlerini içerir: yeni mesaj, önceki "Kullanıcı:"
    satırları ve işlemlerin "kullanıcının sözleri" kısımları. "Asistan:" satırlarını, talimatları ve
    araç çıktılarını (=> sonrası) `user_quotes`'a yazma.
-   a) Yeni mesaj <bekleyen_islemler> içindeki bir sorunun cevabıysa veya eksik bilgiyi veriyorsa, o
-      işlemi yeniden planla: `user_quotes`'una o işlemin "kullanıcının sözleri" kısmını ve yeni
-      mesajdaki cevabı kelimesi kelimesine kopyala. O işlemin tamamlanmasını bekleyen işlemleri de
-      bağımlılıklarıyla birlikte aynı şekilde yeniden planla.
-   b) <yapilmis_islemler> içindeki işlemleri kullanıcı açıkça yeniden istemedikçe TEKRAR planlama.
+{rule_a}   b) <yapilmis_islemler> içindeki işlemleri kullanıcı açıkça yeniden istemedikçe TEKRAR planlama.
       Yeni istek yapılmış bir işlemin sonucunu veya ayrıntısını kullanıyorsa (ör. "bu durumu Kerem'e
       ilet"), aynı sorguyu yeniden planlama; o işlemin köşeli parantezdeki kimliğini (ör. "Y1") yeni
       alt isteğin `context_refs`'ine yaz. Çıktıyı kopyalama: kod o işlemin ham çıktısını ajana verir.
@@ -476,8 +523,7 @@ Planlama Kuralları:
       değeri gösteriyorsa o kısmı `user_quotes`'a kelimesi kelimesine kopyala; yapılmış bir işlemin
       çıktısını veya ayrıntısını (alıcı, içerik, sonuç) gösteriyorsa o işlemin kimliğini
       `context_refs`'e yaz.
-   d) Kullanıcı bekleyen işlemden vazgeçtiyse veya başka konuya geçtiyse o işlemi planlama.
-   e) Yeni mesaj yalnızca teşekkür, onay veya önceki yanıt hakkında bir soruysa (işlem istemiyorsa)
+{rule_d}   e) Yeni mesaj yalnızca teşekkür, onay veya önceki yanıt hakkında bir soruysa (işlem istemiyorsa)
       needs_agents=false ve tasks=[] döndür.
 {context}
 """
@@ -719,6 +765,132 @@ Planlama Kuralları:
             error_code=code,
             error=error,
         )
+
+    # ------------------------------------------------------ bekleyen işlemler
+
+    def apply_pending(
+        self, plan: AssistantPlan, conversation: ConversationState, user_query: str
+    ) -> AssistantPlan:
+        """
+        Plandaki B kimliklerini kalıcı kayıttan doldurur; sonuç, planlayıcının her şeyi kendisi
+        yazdığı planla aynı biçimdedir.
+        - Vazgeçilen işlem ve onu bekleyenler çalışmaz (aynı planda ikisi de yazılmışsa vazgeçme
+          geçerlidir: istenmeyen bir yazma, eksik bir yazmadan kötüdür).
+        - pending_ref: ajan, talimat, koşul, önceki alıntılar ve yapılmış işlerin kimlikleri eklenir.
+          Bir kimlik en fazla bir kez çalışır; ikinci alt isteğin sözleri ilkine eklenir.
+        - Cevaplanan işlemi bekleyenler ve cevaplanan işlemin beklediği açık işlemler plana
+          bağımlılıklarıyla eklenir.
+        """
+        open_by_ref: Dict[str, PendingAction] = {p.ref: p for p in conversation.pending}
+        unknown = [r for r in plan.cancelled_pending if r not in open_by_ref]
+        if unknown:
+            logger.warning(f"[Asistan] Açık olmayan bekleyen kimliği yok sayıldı (vazgeçme): {unknown}")
+        cancelled = conversation.expand_refs([r for r in plan.cancelled_pending if r in open_by_ref])
+
+        tasks: List[AgentTaskPlan] = []
+        by_ref: Dict[str, int] = {}      # B kimliği -> tasks içindeki sıra
+        renamed: Dict[str, str] = {}     # birleştirilen alt istek -> yerine geçen
+        for t in self._validate_plan(plan)[0]:      # tekrarlı task_id'ler ayrışsın
+            ref = t.pending_ref or self._copied_pending(t, open_by_ref, user_query)
+            if ref in cancelled:
+                logger.info(f"[Asistan] {t.task_id}: {ref} için vazgeçildi, çalıştırılmayacak.")
+                continue
+            if ref and ref not in open_by_ref:
+                logger.warning(f"[Asistan] {t.task_id}: açık olmayan bekleyen kimliği {ref!r}.")
+                if not (t.agent_id and t.task_instruction.strip()):
+                    continue
+                ref = ""
+            if not ref:
+                tasks.append(t.model_copy(update={"pending_ref": ""}))
+                continue
+            if ref in by_ref:
+                first = tasks[by_ref[ref]]
+                renamed[t.task_id] = first.task_id
+                tasks[by_ref[ref]] = first.model_copy(update={
+                    "user_quotes": list(dict.fromkeys([*first.user_quotes, *t.user_quotes])),
+                    "depends_on": [*first.depends_on, *t.depends_on]})
+                continue
+            by_ref[ref] = len(tasks)
+            tasks.append(self._restore_pending(open_by_ref[ref], t))
+
+        # Cevaplananlara bağlı açık işlemler (iki yönde), hepsi bulunana kadar.
+        ids = {t.task_id for t in tasks}
+        queue = list(by_ref)
+        while queue:
+            ref = queue.pop(0)
+            linked = [r for r in open_by_ref[ref].waits_for_refs if r in open_by_ref]
+            linked += [p.ref for p in open_by_ref.values() if ref in p.waits_for_refs]
+            for r in linked:
+                if r in by_ref or r in cancelled:
+                    continue
+                tid = f"bekleyen_{r.lower()}"
+                while tid in ids:
+                    tid += "_"
+                ids.add(tid)
+                by_ref[r] = len(tasks)
+                tasks.append(self._restore_pending(
+                    open_by_ref[r], AgentTaskPlan(task_id=tid, pending_ref=r)))
+                queue.append(r)
+
+        final: List[AgentTaskPlan] = []
+        for t in tasks:
+            deps = [renamed.get(d, d) for d in t.depends_on]
+            if t.pending_ref:
+                deps += [tasks[by_ref[r]].task_id for r in open_by_ref[t.pending_ref].waits_for_refs if r in by_ref]
+            deps = [d for d in dict.fromkeys(deps) if d in ids and d != t.task_id]
+            final.append(t.model_copy(update={"depends_on": deps}))
+        return plan.model_copy(update={
+            "tasks": final, "needs_agents": plan.needs_agents or bool(final),
+            "cancelled_pending": sorted(cancelled)})
+
+    @staticmethod
+    def _copied_pending(task: AgentTaskPlan, open_by_ref: Dict[str, PendingAction], user_query: str) -> str:
+        """
+        Planlayıcı kimliği yazmayı unutup bekleyen işlemi baştan yazdıysa kimliğini bulur: aynı
+        ajan ve bekleyenin saklanan alıntısının (yeni mesajda geçmeyen) birebir kopyası. Bulunmazsa
+        aynı iş hem yeni işlem olarak yapılır hem bekleyen olarak açık kalırdı.
+        """
+        matches = [
+            p.ref for p in open_by_ref.values() if p.agent_id == task.agent_id and any(
+                quote_found(old, q) and not quote_found(old, user_query)
+                for old in p.quotes for q in task.user_quotes)
+        ]
+        if len(matches) != 1:
+            return ""
+        logger.info(f"[Asistan] {task.task_id}: kimlik yazılmamış, alıntısı {matches[0]} ile aynı; o işlem sayıldı.")
+        return matches[0]
+
+    @staticmethod
+    def _restore_pending(p: PendingAction, task: AgentTaskPlan) -> AgentTaskPlan:
+        """Alt isteği kalıcı kayıttan doldurur; planlayıcının yeni sözleri sona eklenir."""
+        return task.model_copy(update={
+            "pending_ref": p.ref, "agent_id": p.agent_id, "task_instruction": p.instruction,
+            "condition": p.condition, "search_queries": list(p.search_queries),
+            "user_quotes": list(dict.fromkeys([*p.quotes, *task.user_quotes])),
+            "context_refs": list(dict.fromkeys([*p.done_refs, *task.context_refs])),
+        })
+
+    @staticmethod
+    def _open_pending_block(plan: Optional[AssistantPlan], conversation: Optional[ConversationState]) -> str:
+        """Yanıt için: bu turda vazgeçilen ve bu turda ele alınmayan (açık kalan) bekleyen işlemler."""
+        if conversation is None or plan is None:
+            return ""
+        handled = {t.pending_ref for t in plan.tasks if t.pending_ref}
+        dropped = [p for p in conversation.pending if p.ref in plan.cancelled_pending]
+        still = [p for p in conversation.pending if p.ref not in plan.cancelled_pending and p.ref not in handled]
+        lines: List[str] = []
+        if dropped:
+            lines.append("- <vazgecilenler> kullanıcının vazgeçtiği işlemlerdir; yapılmayacaklarını kısaca onayla, "
+                         "onlar için soru sorma.\n<vazgecilenler>")
+            lines += [f"- {p.instruction}" for p in dropped] + ["</vazgecilenler>"]
+        if still:
+            lines.append("- <acik_bekleyenler> önceki turlardan kalan ve hâlâ bilgi bekleyen işlemlerdir. Yanıtın "
+                         "sonunda tek cümleyle hatırlat; yapılmış veya yapılamaz gibi anlatma.\n<acik_bekleyenler>")
+            for p in still:
+                need = " / ".join(q for q in p.questions if q) or "bağlı olduğu işlem bekleniyor"
+                lines.append(f"- {p.instruction} | gereken: {need}")
+            lines.append("</acik_bekleyenler>")
+        return "\n".join(lines) + ("\n" if lines else "")
 
     def _dependency_block(
         self, task: AgentTaskPlan, completed: Dict[str, AgentExecutionResult]
@@ -966,7 +1138,7 @@ Planlama Kuralları:
         return cls._STATUS_LABELS.get(res.error_code or "", f"BAŞARISIZ ({res.error_code})")
 
     async def _synthesize_final_response(
-        self, user_query: str, results: List[AgentExecutionResult], context: str = ""
+        self, user_query: str, results: List[AgentExecutionResult], context: str = "", open_pending: str = ""
     ) -> str:
         blocks = []
         for idx, res in enumerate(results, 1):
@@ -1026,7 +1198,7 @@ Kurallar:
   için hiç planlanmamıştır), bunu yapamadığını kısaca ve açıkça söyle; yapılmış gibi anlatma.
 - İç sistem terimlerinden ("task_1", "domain", "RAG", "ajan", hata kodları) bahsetme.
 {context_rule}
-<kullanici_mesaji>
+{open_pending}<kullanici_mesaji>
 {user_query}
 </kullanici_mesaji>
 
@@ -1078,14 +1250,15 @@ Kurallar:
         """
         run = await self._handle(user_query, conversation)
         if conversation is not None:
-            turn = conversation.record(user_query, run)
-            if turn.pending:
+            conversation.record(user_query, run, keep_pending=self.pending_mode == "ledger")
+            if conversation.pending:
                 logger.info(f"[Asistan] Kullanıcıdan bilgi bekleyen işlemler: "
-                            f"{[p.instruction for p in turn.pending]}")
+                            f"{[p.instruction for p in conversation.pending]}")
         return run
 
     async def _handle(self, user_query: str, conversation: Optional[ConversationState]) -> AssistantRun:
-        plan_ctx = conversation.planner_context() if conversation else ""
+        ledger = self.pending_mode == "ledger"
+        plan_ctx = conversation.planner_context(pending_refs=ledger) if conversation else ""
         last_ctx = conversation.last_exchange() if conversation else ""
         if plan_ctx:
             logger.info(f"[Asistan] Sohbet bağlamı kullanılıyor ({len(conversation.turns)} önceki tur, "
@@ -1099,6 +1272,11 @@ Kurallar:
                          "veya isteğinizi daha kısa adımlara bölerek yazın."
             )
 
+        open_block = ""
+        if ledger and conversation is not None:
+            plan = self.apply_pending(plan, conversation, user_query)
+            open_block = self._open_pending_block(plan, conversation)
+
         if not plan.needs_agents or not plan.tasks:
             logger.info("[Asistan] Özelleşmiş ajan gerekmiyor, doğrudan yanıt üretiliyor.")
             prompt = (
@@ -1107,7 +1285,7 @@ Kurallar:
                 f"Kullanıcı mesajına kısa ve kibar bir Türkçe yanıt ver. Mesaj bir işlem istiyorsa ve "
                 f"bu işlem yukarıdaki alanlarda yoksa, yapamadığını açıkça söyle; işlemi yapmış veya "
                 f"başlatmış gibi davranma. Uygunsa yapabildiğin yakın bir işlemi öner.\n"
-                f"{self._chat_context_rule(plan_ctx)}"
+                f"{self._chat_context_rule(plan_ctx)}{open_block}"
                 f"<kullanici_mesaji>\n{user_query}\n</kullanici_mesaji>"
             )
             try:
@@ -1121,7 +1299,8 @@ Kurallar:
         for t in plan.tasks:
             deps = f" | bağımlılık={t.depends_on}" if t.depends_on else ""
             cond = (f" | koşul={t.condition!r}" if t.condition else "") + \
-                   (f" | önceki_işlem={t.context_refs}" if t.context_refs else "")
+                   (f" | önceki_işlem={t.context_refs}" if t.context_refs else "") + \
+                   (f" | bekleyen={t.pending_ref}" if t.pending_ref else "")
             logger.info(f"  - {t.task_id} -> {t.agent_id} | {t.task_instruction} | "
                         f"alıntı={t.user_quotes} | search_queries={t.search_queries}{deps}{cond}")
 
@@ -1129,7 +1308,7 @@ Kurallar:
         replans: List[str] = []
         if self.no_tool_recovery == "replan":
             plan, results, replans = await self._replan_no_tool(plan, results, user_query, plan_ctx, conversation)
-        response = await self._synthesize_final_response(user_query, results, last_ctx)
+        response = await self._synthesize_final_response(user_query, results, last_ctx, open_block)
         return AssistantRun(response=response, plan=plan, results=results, replans=replans)
 
     # ---------------------------------------------------------------- replan
@@ -1207,10 +1386,11 @@ Kurallar:
             if t.task_id in failed and t.agent_id == by_id[t.task_id].agent_id:
                 logger.info(f"[Asistan] Yeniden planlama: {t.task_id} yine {t.agent_id} ajanına verildi; atlandı.")
                 continue
-            if any(k.task_id == t.task_id for k in kept):
+            if any(k.task_id == t.task_id for k in kept) or not t.agent_id:
                 continue
             allowed = {k for k in retry} | set(done)
-            kept.append(t.model_copy(update={"depends_on": [d for d in t.depends_on if d in allowed]}))
+            kept.append(t.model_copy(update={"depends_on": [d for d in t.depends_on if d in allowed],
+                                             "pending_ref": tasks[t.task_id].pending_ref}))
         if not kept:
             logger.info("[Asistan] Yeniden planlama başka bir ajan önermedi; ilk sonuçlar kalıyor.")
             return plan, results, [f"{tid}: {by_id[tid].agent_id} -> - (öneri yok)" for tid in sorted(failed)]

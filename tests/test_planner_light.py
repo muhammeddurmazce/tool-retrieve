@@ -23,7 +23,9 @@ except ImportError:
     _cfg.get_router_llm = _cfg.get_main_llm = _cfg.get_embeddings = _unused
     sys.modules["config"] = _cfg
 
-from assistant import AgentTaskPlan, AssistantOrchestrator  # noqa: E402
+from assistant import AgentTaskPlan, AssistantOrchestrator, AssistantPlan  # noqa: E402
+from conversation import MAX_CONTEXT_TURNS, ConversationState  # noqa: E402
+from specialized_agent import AgentExecutionResult, ToolExecutionRecord  # noqa: E402
 
 
 class _PromptLLM:
@@ -56,6 +58,160 @@ class SearchSourceTests(unittest.TestCase):
             llm = _PromptLLM('{"needs_agents": false, "tasks": []}')
             asyncio.run(_orch(llm, search_source=source)._plan_tasks("merhaba"))
             self.assertEqual("search_queries" in llm.prompts[0], asked)
+
+
+FIRST = "Bana bir dolap ayır; bir de kargo gönderisi oluştur."
+DOLAP, KARGO = "Bana bir dolap ayır", "bir de kargo gönderisi oluştur"
+
+
+def _new(tid, agent, quote, deps=None, **kw):
+    return AgentTaskPlan(task_id=tid, agent_id=agent, task_instruction=f"{quote}.", user_quotes=[quote],
+                         search_queries=["iş"], depends_on=deps or [], **kw)
+
+
+def _answer(ref, *quotes, tid="task_1"):
+    return AgentTaskPlan(task_id=tid, pending_ref=ref, user_quotes=list(quotes))
+
+
+class _Chat:
+    """Sırayla verilen planları çalıştırır; ajan, sözlerinde needs[talimat] geçmiyorsa bilgi ister."""
+
+    def __init__(self, needs, **kw):
+        self.needs, self.ran, self.contexts, self.final = needs, [], [], []
+        self.state, self.orch = ConversationState(), _orch(**kw)
+        chat = self
+
+        class Agent:
+            def __init__(self, agent_id):
+                self.agent_id = self.domain = self.title = agent_id
+
+            async def run(self, **k):
+                text = k["task_instruction"]
+                chat.ran.append(k)
+                res = dict(task_id=k["task_id"], agent_id=self.agent_id, agent_title=self.title,
+                           task_instruction=text, output="")
+                need = chat.needs.get(text)
+                if need and not any(need in q for q in k["user_quotes"]):
+                    return AgentExecutionResult(success=False, error_code="NEEDS_USER_INPUT",
+                                                missing_info=[{"question": f"{need}?", "missing": [need]}], **res)
+                return AgentExecutionResult(success=True, execution_records=[
+                    ToolExecutionRecord(tool_name="x", status="ok", output=f"{text} tamam")], **res)
+
+        async def route(task):
+            return Agent(task.agent_id), [], [], set()
+
+        async def plan(_query, context="", feedback=""):
+            chat.contexts.append(context)
+            return self.next_plan
+
+        async def synth(_query, _results, _context="", open_pending=""):
+            chat.final.append(open_pending)
+            return "yanıt"
+
+        self.orch._route_and_retrieve, self.orch._plan_tasks = route, plan
+        self.orch._synthesize_final_response = synth
+
+    def say(self, text, *tasks, cancel=()):
+        self.ran.clear()
+        self.next_plan = AssistantPlan(needs_agents=bool(tasks), tasks=list(tasks), cancelled_pending=list(cancel))
+        return asyncio.run(self.orch.handle_message_detailed(text, self.state))
+
+    @property
+    def open(self):
+        return [p.ref for p in self.state.pending]
+
+
+class PendingLedgerTests(unittest.TestCase):
+    def _two_open(self, **kw):
+        chat = _Chat({f"{DOLAP}.": "kat", f"{KARGO}.": "adres"}, **kw)
+        chat.say(FIRST, _new("task_1", "office_agent", DOLAP), _new("task_2", "finance_agent", KARGO))
+        return chat
+
+    def test_unmentioned_pending_stays_open(self):
+        chat = self._two_open()
+        self.assertEqual(chat.open, ["B1", "B2"])
+        chat.say("üçüncü kat olsun", _answer("B1", "üçüncü kat olsun"))
+        self.assertIn("- [B1] [office_agent]", chat.contexts[1])
+        self.assertEqual(len(chat.ran), 1)
+        run = chat.ran[0]
+        self.assertEqual(run["task_instruction"], f"{DOLAP}.")
+        self.assertEqual(run["user_quotes"], [DOLAP, "üçüncü kat olsun"])      # eski sözü kod ekledi
+        self.assertEqual(chat.open, ["B2"])
+        self.assertIn(KARGO, chat.final[1])                                    # yanıtta hatırlatılır
+        chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+        self.assertEqual(chat.ran[0]["user_quotes"], [KARGO, "adres: Bursa"])
+        self.assertEqual(chat.open, [])
+
+    def test_old_mode_loses_it(self):
+        chat = self._two_open(pending_mode="planner")
+        self.assertNotIn("[B1]", chat.contexts[0])
+        chat.say("üçüncü kat olsun", _new("task_1", "office_agent", DOLAP))
+        self.assertNotIn("finance_agent", [p.agent_id for p in chat.state.pending])
+
+    def test_still_missing_keeps_same_ref(self):
+        chat = self._two_open()
+        chat.say("fark etmez", _answer("b1", "fark etmez"))
+        self.assertEqual(chat.open, ["B1", "B2"])
+        self.assertEqual(chat.state.pending[0].quotes, [DOLAP, "fark etmez"])
+
+    def test_cancel_wins_over_answer(self):
+        chat = self._two_open()
+        chat.say("dolabı boş ver", _answer("B1", "dolabı boş ver"), cancel=["B1", "B9"])
+        self.assertEqual(chat.ran, [])
+        self.assertEqual(chat.open, ["B2"])
+
+    def test_forgotten_ref_is_recognised_from_copied_quote(self):
+        chat = self._two_open()
+        task = _new("task_1", "office_agent", DOLAP)
+        task.user_quotes.append("üçüncü kat")
+        chat.say("üçüncü kat", task)
+        self.assertEqual(chat.open, ["B2"])            # B1 kapandı, ikinci kez yapılmayacak
+
+    def test_same_ref_runs_once(self):
+        chat = self._two_open()
+        chat.say("üçüncü kat, köşede", _answer("B1", "üçüncü kat"), _answer("B1", "köşede", tid="task_2"))
+        self.assertEqual([r["user_quotes"] for r in chat.ran], [[DOLAP, "üçüncü kat", "köşede"]])
+
+    def test_unknown_ref_runs_nothing(self):
+        chat = self._two_open()
+        chat.say("tamam", _answer("B7", "tamam"))
+        self.assertEqual(chat.ran, [])
+        self.assertEqual(chat.open, ["B1", "B2"])
+
+    def test_dependents_and_done_data_are_restored(self):
+        chat = _Chat({"kaydet.": "tutar"})
+        chat.say("oku, kaydet, bildir", _new("a", "it_agent", "oku"), _new("b", "finance_agent", "kaydet", ["a"]),
+                 _new("c", "mail_agent", "bildir", ["b"]))
+        self.assertEqual(chat.open, ["B1", "B2"])
+        chat.say("tutar 5", _answer("B1", "tutar 5"))
+        self.assertEqual([r["task_instruction"] for r in chat.ran], ["kaydet.", "bildir."])
+        self.assertIn("oku. tamam", chat.ran[0]["previous_results"])           # ilk turda okunan veri
+        self.assertIn("kaydet. tamam", chat.ran[1]["dependency_context"])
+        self.assertEqual(chat.open, [])
+
+    def test_cancel_also_drops_dependents(self):
+        chat = _Chat({"kaydet.": "tutar"})
+        chat.say("kaydet, bildir", _new("b", "finance_agent", "kaydet"), _new("c", "mail_agent", "bildir", ["b"]))
+        chat.say("vazgeçtim", cancel=["B1"])
+        self.assertEqual(chat.open, [])
+
+    def test_ignored_pending_expires(self):
+        chat = self._two_open()
+        for i in range(MAX_CONTEXT_TURNS):
+            self.assertEqual(chat.open, ["B1", "B2"])
+            chat.say(f"soru {i}", _new("task_1", "hr_agent", f"soru {i}"))
+        self.assertEqual(chat.open, [])
+
+    def test_invented_quote_is_not_stored(self):
+        chat = _Chat({"kaydet.": "tutar"})
+        task = _new("a", "finance_agent", "kaydet")
+        task.user_quotes.append("900 lira")
+        chat.say("kaydet", task)
+        self.assertEqual(chat.state.pending[0].quotes, ["kaydet"])
+
+    def test_agent_and_instruction_required_without_ref(self):
+        with self.assertRaises(ValueError):
+            AgentTaskPlan(task_id="t", user_quotes=["x"])
 
 
 if __name__ == "__main__":

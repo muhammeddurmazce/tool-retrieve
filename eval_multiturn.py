@@ -206,9 +206,12 @@ def print_turn(run, context_turns: int, pending_before: int) -> None:
         for t in run.plan.tasks:
             extra = (f" | bağımlılık={t.depends_on}" if t.depends_on else "") + \
                     (f" | koşul={t.condition!r}" if t.condition else "") + \
-                    (f" | önceki_işlem={t.context_refs}" if getattr(t, "context_refs", None) else "")
+                    (f" | önceki_işlem={t.context_refs}" if getattr(t, "context_refs", None) else "") + \
+                    (f" | bekleyen={t.pending_ref}" if getattr(t, "pending_ref", "") else "")
             print(f"        - {t.task_id} -> {t.agent_id} | {t.task_instruction}{extra}")
             print(f"          alıntı={t.user_quotes} | sorgular={t.search_queries}")
+        if getattr(run.plan, "cancelled_pending", None):
+            print(f"        vazgeçilen: {run.plan.cancelled_pending}")
     for res in run.results:
         status = "YAPILDI" if res.success else (res.error_code or "BAŞARISIZ")
         print(f"      * {res.task_id} / {res.agent_id}: {status}")
