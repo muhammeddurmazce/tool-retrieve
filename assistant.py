@@ -382,6 +382,8 @@ Planlama Kuralları:
 1. TEK İŞLEM: Her alt istek tek bir sistem işlemidir (bir sorgu VEYA bir kayıt/gönderim/rezervasyon).
    Aynı ajana giden iki işlem de iki ayrı alt istektir (ör. "kırtasiye siparişi ver ve bana bir dolap ayır" -> 2 alt istek).
    Aynı işlemi iki kez yazma.
+   İstisna: aynı işlemin birkaç kaydı (yalnızca gün, kişi veya alıcı değişiyorsa) TEK alt istektir;
+   kayıtların hepsini ajan yapar (ör. "iki farklı tarihte masa tutulacaksa" -> 1 alt istek).
 2. BAĞIMSIZ İŞLER: Birbirine bağlı olmayan alt isteklerde `depends_on=[]` bırak (paralel çalışırlar).
 3. VERİ BAĞIMLILIĞI: Bir işlem başka bir işlemin getireceği veriyi kullanıyorsa (ör. IT'den destek
    kaydının durumunu getirip o durumu mail ile gönder), ikinci alt isteğin `depends_on` alanına ilkinin
