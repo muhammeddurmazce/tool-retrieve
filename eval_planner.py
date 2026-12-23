@@ -52,6 +52,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import re
 
+from run_log import note, run_saved
 from tools_pool import ALL_TOOLS, READ_ONLY_TOOLS, TOOL_DOMAINS
 
 # Mesajda göreli tarih bildiren kelimeler (alıntıda aranır).
@@ -677,6 +678,11 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
     print(f"  Alıntı yok/bulunamadı (tüm mesaja düşer)  {tot['quote_fallback']}")
     print(f"  Mesajda olmayan adres ekledi        {tot['invented_email']}")
     print(f"  Ortalama planlama süresi            {mean(e.seconds for e in all_evals):.1f} sn")
+    note(set=set_name, counts=tot,
+         summary={"doğru plan": f"{ok}/{n}", "yanlış ajan": tot.get("wrong_agent", 0),
+                  "eksik işlem": tot.get("missing", 0), "fazla alt istek": tot.get("extra", 0),
+                  "ort. planlama": f"{mean(e.seconds for e in all_evals):.1f} sn"},
+         per_item={q: f"{k}/{repeat}" for q, k in per_query_ok.items()})
     if repeat > 1:
         flaky = [q for q, k in per_query_ok.items() if 0 < k < repeat]
         always = [q for q, k in per_query_ok.items() if k == 0]
@@ -711,4 +717,4 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))

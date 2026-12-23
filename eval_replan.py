@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from assistant import NO_TOOL_RECOVERY_MODES, AssistantOrchestrator
 from eval_retrieval import SCENARIOS, check_scenario, select_items
+from run_log import note, run_saved
 from tools_pool import READ_ONLY_TOOLS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
@@ -169,6 +170,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             cells.append(f"{sum(r['ok'] for r in rs)}/{len(rs)}" if rs else "-")
         print(f"  {label:<{width}}  " + "  ".join(f"{c:>12}" for c in cells))
     print()
+    summary: Dict[str, str] = {}
     for m in modes:
         rs = [r for (label, mm), lst in rows.items() if mm == m for r in lst]
         if not rs:
@@ -181,8 +183,11 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         avg = sum(r["sec"] for r in rs) / len(rs)
         print(f"  {m:<6}: doğru {ok}/{len(rs)} | yanlış yazma {ww} | yeniden planlama {rp} "
               f"(sonrası doğru {rescued}) | altyapı hatası {infra} | ort. {avg:.1f} sn")
+        summary[m] = f"{ok}/{len(rs)} (yanlış yazma {ww}, ort. {avg:.1f} sn)"
+    note(summary=summary, kind=kind,
+         per_item={f"{label} | {m}": f"{sum(r['ok'] for r in rs)}/{len(rs)}" for (label, m), rs in rows.items()})
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))

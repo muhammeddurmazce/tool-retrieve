@@ -43,6 +43,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from assistant import AssistantOrchestrator
 from conversation import MAX_CONTEXT_TURNS, ConversationState
 from eval_retrieval import INFRA_ERROR_CODES, select_items
+from run_log import note, run_saved
 from tools_pool import ALL_TOOLS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
@@ -337,8 +338,10 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         detail = " | " + ", ".join(f"{k} x{v}" for k, v in sorted(fails.items())) if fails else ""
         print(f"  {name:<{width}}  {ok}/{len(runs)}  ort. {avg:5.1f} sn{detail}")
     print(f"  TOPLAM: {total_ok}/{total}")
+    note(summary={"toplam": f"{total_ok}/{total}"},
+         per_item={name: f"{sum(1 for r in runs if r[0])}/{len(runs)}" for name, runs in results.items()})
     return 0 if total_ok == total else 1
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))

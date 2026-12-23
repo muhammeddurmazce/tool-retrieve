@@ -33,6 +33,7 @@ from statistics import mean
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from retriever import DEFAULT_AGENT_TOP_K, DomainToolRetriever, ToolSearchHit
+from run_log import note, run_saved
 from tools_pool import ALL_TOOLS, TOOL_DOMAINS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
@@ -1918,6 +1919,8 @@ async def run_scenarios(
     total_ok = sum(passes.values())
     total = repeat * len(scenarios)
     print(f"  TOPLAM: {total_ok}/{total} ({_pct(total_ok / total if total else 0)})")
+    note(kind="senaryolar", summary={"toplam": f"{total_ok}/{total}"},
+         per_item={name: f"{ok}/{repeat}" for name, ok in passes.items()})
     return total_ok == total
 
 
@@ -2045,6 +2048,11 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                                                 user_context=user_context))
         if len(runs) > 1:
             print_compare_repeat_summary(runs)
+        rows = [row for run in runs for row in run]
+        note(set=args.set, kind="compare-selection",
+             summary={m: f"{sum(bool(r[m]['ok']) for r in rows)}/{len(rows)}" for m in ("agent", "reranker")},
+             per_item={q: f"{sum(bool(r['agent']['ok']) for r in rows if r['q'] == q)}/{len(runs)}"
+                       for q in dict.fromkeys(r["q"] for r in rows)})
         return 0
 
     if args.scenarios:
@@ -2091,4 +2099,4 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))
