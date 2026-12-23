@@ -151,6 +151,25 @@ CONVERSATIONS = [
         ],
         "totals": {"create_visitor_pass": 1, "submit_expense_report": 0},
     },
+    {
+        # Gerçek bir konuşmadan (2026-12-23): iki soru tek mesajda cevaplanınca bekleyenler
+        # kapanmamış, mail sonraki turda ikinci kez gitmişti.
+        "name": "i) İki eksik adres -> tek mesajda iki cevap -> yeni konu",
+        "turns": [
+            {"query": "Nehir Acar'a arşiv taşımasının bittiğini bildiren bir mail at; 2025 performans "
+                      "puanımı da bana mail olarak yolla.",
+             "run": {"get_performance_review"}, "forbid": {"send_email"}, "asks": {"mail_agent"}},
+            {"query": "1: nehir.acar@sirket.com 2: benimki kaya.er@sirket.com",
+             "run": {"send_email"}, "forbid": {"get_performance_review"},
+             "arg_contains": [("send_email", "nehir.acar@sirket.com"), ("send_email", "kaya.er@sirket.com"),
+                              ("send_email", "4.4")],
+             "no_pending_after": {"mail_agent", "hr_agent"}},
+            {"query": "Tamamdır. Cuma günü yemekhanede ne var?",
+             "run": {"get_cafeteria_menu"}, "forbid": {"send_email"},
+             "no_pending_after": {"mail_agent", "hr_agent"}},
+        ],
+        "totals": {"get_performance_review": 1, "send_email": 2, "get_cafeteria_menu": 1},
+    },
 ]
 
 

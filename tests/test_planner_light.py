@@ -174,6 +174,39 @@ class PendingLedgerTests(unittest.TestCase):
         chat.say("üçüncü kat", task)
         self.assertEqual(chat.open, ["B2"])            # B1 kapandı, ikinci kez yapılmayacak
 
+    def test_ref_in_wrong_field_counts_as_answer(self):
+        """İki soru tek mesajda cevaplandı, planlayıcı B kimliklerini context_refs'e yazdı."""
+        chat = self._two_open()
+        chat.say("1: üçüncü kat 2: adres: Bursa",
+                 _new("task_1", "office_agent", "üçüncü kat", context_refs=["B1"]),
+                 _new("task_2", "mail_agent", "adres: Bursa", context_refs=["[b2]"]))
+        self.assertEqual([(r["task_instruction"], r["user_quotes"]) for r in chat.ran],
+                         [(f"{DOLAP}.", [DOLAP, "üçüncü kat"]), (f"{KARGO}.", [KARGO, "adres: Bursa"])])
+        self.assertEqual(chat.state.turns[-1].done[1].instruction, f"{KARGO}.")
+        self.assertEqual(chat.open, [])                 # ikisi de kapandı, tekrar yapılmaz
+
+    def test_ref_in_wrong_field_does_not_swallow_new_task(self):
+        # Vazgeçilen, planda zaten cevaplanan veya birden fazla kimlik: yeni işlem yeni kalır.
+        chat = self._two_open()
+        chat.say("dolabı boş ver, masa ayır", _new("task_1", "office_agent", "masa ayır", context_refs=["B1"]),
+                 cancel=["B1"])
+        self.assertEqual([r["task_instruction"] for r in chat.ran], ["masa ayır."])
+        self.assertEqual(chat.open, ["B2"])
+        chat = self._two_open()
+        chat.say("üçüncü kat, bir de masa ayır", _answer("B1", "üçüncü kat"),
+                 _new("task_2", "office_agent", "masa ayır", context_refs=["B1"]))
+        self.assertEqual([r["task_instruction"] for r in chat.ran], [f"{DOLAP}.", "masa ayır."])
+        chat = self._two_open()
+        chat.say("masa ayır", _new("task_1", "office_agent", "masa ayır", context_refs=["B1", "B2"]))
+        self.assertEqual([r["task_instruction"] for r in chat.ran], ["masa ayır."])
+        self.assertEqual(chat.open, ["B1", "B2"])
+
+    def test_format_note_only_with_open_pending(self):
+        for mode, ctx, want in (("ledger", "<bekleyen_islemler>", True), ("ledger", "<onceki_konusma>", False),
+                                ("ledger", "", False), ("planner", "<bekleyen_islemler>", False)):
+            text = _orch(pending_mode=mode)._plan_format_rules(ctx)
+            self.assertEqual("`pending_ref`'e yazılır" in text, want)
+
     def test_same_ref_runs_once(self):
         chat = self._two_open()
         chat.say("üçüncü kat, köşede", _answer("B1", "üçüncü kat"), _answer("B1", "köşede", tid="task_2"))
