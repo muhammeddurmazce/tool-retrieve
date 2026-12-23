@@ -23,7 +23,7 @@ except ImportError:
     _cfg.get_router_llm = _cfg.get_main_llm = _cfg.get_embeddings = _unused
     sys.modules["config"] = _cfg
 
-from assistant import AgentTaskPlan, AssistantOrchestrator, AssistantPlan  # noqa: E402
+from assistant import DEFAULT_PROFILE, PROFILES, AgentTaskPlan, AssistantOrchestrator, AssistantPlan  # noqa: E402
 from conversation import MAX_CONTEXT_TURNS, ConversationState  # noqa: E402
 from specialized_agent import AgentExecutionResult, ToolExecutionRecord  # noqa: E402
 
@@ -41,6 +41,13 @@ class _PromptLLM:
 
 def _orch(llm=None, **kw):
     return AssistantOrchestrator(retriever=object(), agents={}, router_llm=llm or _PromptLLM(), **kw)
+
+
+class ProfileTests(unittest.TestCase):
+    def test_default_profile_matches_constructor_defaults(self):
+        default, named = _orch(), _orch(**PROFILES[DEFAULT_PROFILE])
+        for key in PROFILES[DEFAULT_PROFILE]:
+            self.assertEqual(getattr(default, key), getattr(named, key), key)
 
 
 class SearchSourceTests(unittest.TestCase):

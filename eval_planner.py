@@ -613,8 +613,8 @@ LENIENT_USER_CONTEXTS = ("mixed", "full")
 
 
 async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None,
-              user_context: str = "mixed") -> bool:
-    from assistant import AssistantOrchestrator
+              user_context: str = "mixed", profile: str = "yeni") -> bool:
+    from assistant import PROFILES, AssistantOrchestrator
 
     items = _dev_set() + _heldout_set() if set_name == "all" else SETS[set_name]()
     if queries:
@@ -637,7 +637,9 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
         print(f"Alternatif araç birincil araçla aynı alanda olmalı: {cross}")
         return False
 
-    orch = AssistantOrchestrator(user_context=user_context)
+    orch = AssistantOrchestrator(user_context=user_context, **PROFILES[profile])
+    note(profile=profile, options=PROFILES[profile])
+    print(f"Profil: {profile}")
     print(f"Ajanın gördüğü kullanıcı sözleri: {user_context} "
           f"({'alıntıda olmayan ama mesajda bulunan değer uyarı' if user_context in LENIENT_USER_CONTEXTS else 'alıntıda olmayan değer hata'}).")
     all_evals: List[PlanEval] = []
@@ -699,7 +701,11 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
 
 
 async def main(argv: Optional[Sequence[str]] = None) -> int:
+    from assistant import DEFAULT_PROFILE, PROFILES
+
     parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
+                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--show-all", action="store_true", help="Doğru planların ayrıntısını da göster")
@@ -713,7 +719,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
-    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries, args.user_context)
+    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries, args.user_context, args.profile)
     return 0 if ok else 1
 
 

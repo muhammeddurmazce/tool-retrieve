@@ -172,6 +172,18 @@ class PlanningError(RuntimeError):
 USER_CONTEXT_MODES = ("mixed", "quote", "full", "none")
 PENDING_MODES = ("ledger", "planner")
 SEARCH_SOURCES = ("both", "instruction", "planner")
+
+# Karşılaştırmalı ölçüm için hazır ayarlar (eval betiklerinde --profile).
+#   eski:  planlayıcının yükü azaltılmadan önceki davranış.
+#   yeni:  varsayılan ayarlar.
+#   yalin: yeni + planlayıcıdan arama ifadesi istenmez (search_queries kalkarsa ne olur?).
+PROFILES: Dict[str, Dict[str, Any]] = {
+    "eski": dict(pending_mode="planner", search_source="planner", no_tool_recovery="replan", domain_min_score=True),
+    "yeni": dict(pending_mode="ledger", search_source="both", no_tool_recovery="reassign", domain_min_score=False),
+    "yalin": dict(pending_mode="ledger", search_source="instruction", no_tool_recovery="reassign",
+                  domain_min_score=False),
+}
+DEFAULT_PROFILE = "yeni"
 NO_TOOL_RECOVERY_MODES = ("reassign", "replan", "global", "off")
 # Ajanın hiç gerçek araç çalıştırmadan "bu işi yapamam" dediği sonuç kodları.
 NO_TOOL_CODES = {"NO_TOOL_EXECUTED", "TOOL_NOT_AVAILABLE", "NO_SUITABLE_TOOL"}

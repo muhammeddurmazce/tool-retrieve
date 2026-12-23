@@ -1251,6 +1251,7 @@ async def compare_selection(
     show_all: bool,
     domain_source: str = "planner",
     user_context: str = "mixed",
+    profile: str = "yeni",
 ) -> List[dict]:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1287,7 +1288,7 @@ async def compare_selection(
       alt istek etikete bakılarak (beklenen aracı adaylarında bulunduran) seçilir.
     """
     import time
-    from assistant import AGENT_DOMAINS, AssistantOrchestrator
+    from assistant import AGENT_DOMAINS, PROFILES, AssistantOrchestrator
     from specialized_agent import build_agent_registry
     from tools_pool import READ_ONLY_TOOLS
 
@@ -1297,7 +1298,8 @@ async def compare_selection(
     retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
     agents = build_agent_registry()
     by_domain = {a.domain: a for a in agents.values()}
-    orch = AssistantOrchestrator(retriever=retriever, agents=agents, user_context=user_context)
+    orch = AssistantOrchestrator(retriever=retriever, agents=agents, user_context=user_context,
+                                 **PROFILES[profile])
     modes = ("reranker", "agent")
 
     # Reranker LLM'i hata verip vektör adayına düştüyse bunu görebilmek için
@@ -1320,7 +1322,7 @@ async def compare_selection(
     title = ("Alan planlayıcıdan (gerçek akış)" if domain_source == "planner"
              else "Doğru alan verildiğinde (üst sınır)")
     rows = []
-    print(f"\n### Seçim akışı karşılaştırması: {title} ({len(_ACTIVE)} sorgu, agent top_k={top_k}, "
+    print(f"\n### Seçim akışı karşılaştırması: {title} (profil={profile}, {len(_ACTIVE)} sorgu, agent top_k={top_k}, "
           f"ajanın gördüğü kullanıcı sözleri: "
           f"{_USER_CONTEXT_LABELS[user_context] if domain_source == 'planner' else 'talimat sorgunun kendisi'})",
           flush=True)
@@ -1863,6 +1865,7 @@ async def run_scenarios(
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
     user_context: str = "mixed",
+    profile: str = "yeni",
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -1871,9 +1874,10 @@ async def run_scenarios(
     (all_diagnostics=True ile hepsinde).
     """
     import time
-    from assistant import AssistantOrchestrator
+    from assistant import PROFILES, AssistantOrchestrator
 
-    orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context)
+    orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context, **PROFILES[profile])
+    print(f"Profil: {profile}")
     print(f"Ajanın gördüğü kullanıcı sözleri: {_USER_CONTEXT_LABELS[orchestrator.user_context]}.", flush=True)
     scenarios = [sc for sc in SCENARIOS if _scenario_matches(sc["name"], name_filter)]
     if not scenarios:
@@ -1952,7 +1956,11 @@ def print_diagnostics(run) -> None:
 # ---------------------------------------------------------------------------
 
 async def main(argv: Optional[Sequence[str]] = None) -> int:
+    from assistant import DEFAULT_PROFILE, PROFILES
+
     parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
+                        help="--scenarios ve --compare-selection: orkestratör ayarları, eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
     parser.add_argument("--with-reranker", action="store_true")
     parser.add_argument("--scenarios", action="store_true")
     parser.add_argument("--show-misses", action="store_true")
@@ -2038,6 +2046,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             await reroute_sweep(_ACTIVE)
         return 0
 
+    if args.compare_selection or args.scenarios:
+        note(profile=args.profile, options=PROFILES[args.profile])
     if args.compare_selection:
         runs = []
         for rep_i in range(max(1, args.repeat)):
@@ -2045,7 +2055,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"\n--- Tur {rep_i + 1}/{args.repeat} ---", flush=True)
             runs.append(await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
                                                 domain_source=args.domain_source,
-                                                user_context=user_context))
+                                                user_context=user_context, profile=args.profile))
         if len(runs) > 1:
             print_compare_repeat_summary(runs)
         rows = [row for run in runs for row in run]
@@ -2061,6 +2071,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             name_filter=args.only,
             all_diagnostics=args.all_diagnostics,
             user_context=user_context,
+            profile=args.profile,
         )
         return 0 if ok else 1
 

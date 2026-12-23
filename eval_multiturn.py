@@ -28,6 +28,7 @@ da tarar). Tarihler çalıştırma gününe göredir.
     python eval_multiturn.py                 # tüm konuşmalar
     python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
     python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
+    python eval_multiturn.py --profile eski         # planlayıcının yükü azaltılmadan önceki davranış
     python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
     python eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
 """
@@ -40,7 +41,7 @@ import sys
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from assistant import AssistantOrchestrator
+from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
 from conversation import MAX_CONTEXT_TURNS, ConversationState
 from eval_retrieval import INFRA_ERROR_CODES, select_items
 from run_log import note, run_saved
@@ -274,10 +275,12 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="her konuşmayı N kez çalıştır")
     parser.add_argument("--only", default=None,
                         help="konuşma seçimi: harf (a,g), sıra numarası (1,7) veya addaki bir metin")
+    parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
+                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
     parser.add_argument("--reroute-margin", default=None,
                         help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
     parser.add_argument("--no-tool-recovery", default=None,
-                        help="'uygun araç yok' sonrası: replan, global veya off; verilmezse varsayılan")
+                        help="'uygun araç yok' sonrası: reassign, replan, global veya off; verilmezse profildeki")
     parser.add_argument("--domain-fallback", action="store_true",
                         help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
     parser.add_argument("--verbose", action="store_true",
@@ -304,7 +307,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"--only {args.only!r} hiçbir konuşmayla eşleşmedi.")
             return 2
 
-    kwargs = {}
+    kwargs = dict(PROFILES[args.profile])
     if args.reroute_margin is not None:
         kwargs["reroute_margin"] = (None if args.reroute_margin.lower() in {"off", "none", "kapalı"}
                                     else float(args.reroute_margin))
@@ -313,7 +316,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.domain_fallback:
         kwargs["domain_fallback"] = True
     orch = AssistantOrchestrator(**kwargs)
-    print(f"Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'} | "
+    note(profile=args.profile, options=kwargs)
+    print(f"Profil: {args.profile} | Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'} | "
           f"alan taşıma: {'açık' if getattr(orch, 'domain_fallback', True) else 'kapalı'} | "
           f"'uygun araç yok' sonrası: {getattr(orch, 'no_tool_recovery', 'global')}")
     results: Dict[str, List[Tuple[bool, List[Tuple[int, List[str]]], float]]] = {c["name"]: [] for c in convs}
