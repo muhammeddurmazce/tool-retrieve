@@ -41,7 +41,7 @@ def _decision(reads=(), writes=(), asked=None, bound=(), abstained=False) -> dic
 
 
 def _classify(q: str, d: dict):
-    expected = dict(er.LABELED)[q]
+    expected = dict(er.LABELED + er.HELDOUT + er.HELDOUT2)[q]
     opts = er.accepted_options(q, expected)
     return er._classify(d, expected, er.NEEDS_INFO.get(q, ""), opts[1:])
 
@@ -80,6 +80,30 @@ class SingleLabelUnchangedTest(unittest.TestCase):
         self.assertEqual(_classify(q, _decision(asked="Plakanız nedir?", bound=["book_hot_desk"])),
                          ("bilgi istedi (araç bağlı değil)", False))
         self.assertEqual(_classify(q, _decision(asked="Hangi renk?", bound=b)), ("başka bilgi istedi", False))
+
+    def test_asked_field_in_turkish(self):
+        """Eksik bilgi Türkçe sorulduğunda da tanınır; alakasız soru doğru sayılmaz."""
+        cases = [
+            ("kullanmadığım bir programı bilgisayarımdan sildir", ["yazılım adı", "software_name"]),
+            ("bitmek üzere olan fotokopi kağıdından sipariş ver", ["miktar", "adet", "quantity"]),
+            ("toplantımız olmayacak, tuttuğum odayı bırak", ["rezervasyon numarası", "booking_id"]),
+            ("gönderdiğim masraf formu ne aşamada", ["masraf formu numarası", "claim_id"]),
+            ("yeni çalışacağımız firmayı tedarikçi olarak kaydet", ["şirket adı, vergi numarası", "VKN"]),
+            ("yarınki müşteri toplantısı için ikramlık hazırlat", ["kişi sayısı"]),
+            ("maaş hesabı IBAN değişikliği", ["IBAN", "Yeni IBAN'ınız nedir?", "iban"]),
+        ]
+        expected = dict(er.LABELED + er.HELDOUT + er.HELDOUT2)
+        for q, questions in cases:
+            for asked in questions:
+                with self.subTest(q=q, asked=asked):
+                    self.assertEqual(_classify(q, _decision(asked=asked, bound=[expected[q]])), ("bilgi istedi", True))
+            with self.subTest(q=q, asked="alakasız"):
+                self.assertEqual(_classify(q, _decision(asked="Hangi renk?", bound=[expected[q]])),
+                                 ("başka bilgi istedi", False))
+
+    def test_labels_are_consistent(self):
+        """Her eksik bilgi etiketinin Türkçe karşılığı tabloda var."""
+        self.assertEqual(er._check_needs_info_labels(), [])
 
 
 class AlternativesTest(unittest.TestCase):
