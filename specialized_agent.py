@@ -15,6 +15,7 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import BaseTool, tool
 
+import llm_trace
 from config import get_main_llm
 from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import (
@@ -857,8 +858,8 @@ ZORUNLU YÜRÜTME KURALLARI:
 
         try:
             for step in range(1, self.max_iterations + 1):
-                ai_message = await asyncio.wait_for(
-                    llm_with_tools.ainvoke(messages), timeout=self.llm_timeout
+                ai_message = await llm_trace.call(
+                    f"{self.agent_id} / {task_id} / tur {step}", llm_with_tools, messages, self.llm_timeout
                 )
                 messages.append(ai_message)
 

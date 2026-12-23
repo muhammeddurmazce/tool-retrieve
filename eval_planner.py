@@ -52,6 +52,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import re
 
+import llm_trace
 from run_log import note, run_saved
 from tools_pool import ALL_TOOLS, READ_ONLY_TOOLS, TOOL_DOMAINS
 
@@ -649,7 +650,8 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
         if repeat > 1:
             print(f"\n--- Tur {r}/{repeat} ---")
         for i, it in enumerate(items, 1):
-            ev = await evaluate_one(orch, it)
+            with llm_trace.capture() as calls:
+                ev = await evaluate_one(orch, it)
             all_evals.append(ev)
             per_query_ok[it["q"]] += ev.ok
             print(f"[{'OK ' if ev.ok else 'HATA'}] {i:2}/{len(items)} {it['q'][:90]!r}  ({ev.seconds:.1f} sn)", flush=True)
@@ -659,6 +661,7 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
                 print(f"      ~ {w}")
             if ev.lines and (show_all or not ev.ok):
                 print("\n".join(ev.lines))
+            llm_trace.report(it["q"], calls, failed=not ev.ok)
 
     tot = {k: sum(e.counts.get(k, 0) for e in all_evals) for k in all_evals[0].counts} if all_evals else {}
     n = len(all_evals)
@@ -716,7 +719,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Ajanın gördüğü kullanıcı sözleri (gerçek akış: mixed). mixed/full'da alıntıda "
                              "olmayan ama mesajda bulunan değer uyarıdır; quote/none'da hatadır.")
     parser.add_argument("--verbose", action="store_true")
+    llm_trace.add_argument(parser)
     args = parser.parse_args(argv)
+    llm_trace.setup(args.llm_output, heldout=args.set != "dev")
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
     ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries, args.user_context, args.profile)

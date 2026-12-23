@@ -8,6 +8,7 @@ Her çalıştırma kendi klasörüne düşer:
       INDEX.md                                   tüm çalıştırmaların tek satırlık listesi
       2030-01-07_143005_eval_multiturn_yeni/
         output.txt                               ekran çıktısının tamamı
+        llm_calls.jsonl                          her LLM çağrısının tam çıktısı (bkz. llm_trace.py)
         meta.json                                komut, commit, profil, süre, çıkış kodu, özet sayılar
 
 Kayıtlarda adresler maskelenir: iç sunucu adresleri hata mesajlarında geçebilir.
@@ -39,6 +40,7 @@ _INDEX_HEADER = (
 
 # Betiklerin note() ile eklediği yapılandırılmış bilgiler (profil, seçenekler, özet sayılar).
 _notes: Dict[str, Any] = {}
+_folder: Optional[Path] = None      # etkin çalıştırmanın klasörü
 
 
 def note(**values: Any) -> None:
@@ -46,8 +48,24 @@ def note(**values: Any) -> None:
     _notes.update(values)
 
 
+def append_jsonl(name: str, row: Dict[str, Any]) -> None:
+    """Etkin çalıştırmanın klasöründeki dosyaya bir satır ekler; kayıt kapalıysa bir şey yapmaz."""
+    if _folder is not None:
+        with (_folder / name).open("a", encoding="utf-8") as f:
+            f.write(mask(json.dumps(row, ensure_ascii=False, default=str)) + "\n")
+
+
 def mask(text: str) -> str:
     return _URL_RX.sub("<adres>", text)
+
+
+def safe_write(stream: Any, text: str) -> None:
+    """Akışın kodlamasında olmayan karakter (Windows'ta yönlendirilmiş çıktı + emoji) ölçümü düşürmesin."""
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        stream.write(text.encode(enc, errors="replace").decode(enc))
 
 
 class _Tee:
@@ -57,7 +75,7 @@ class _Tee:
         self._stream, self._file, self._buffer = stream, file, ""
 
     def write(self, text: str) -> int:
-        self._stream.write(text)
+        safe_write(self._stream, text)
         self._buffer += text
         # Satır tamamlanınca yazılır ki ikiye bölünmüş bir adres maskesiz kalmasın.
         if "\n" in self._buffer:
@@ -113,6 +131,7 @@ def _append_index(base: Path, name: str, meta: Dict[str, Any]) -> None:
 
 def run_saved(script: str, main: Callable[[], Awaitable[int]]) -> int:
     """main()'i çalıştırır ve çıktısını kaydeder. Döner: çıkış kodu."""
+    global _folder
     target = os.getenv("EVAL_RUNS_DIR", DEFAULT_DIR)
     if target.strip().lower() == "off":
         return asyncio.run(main())
@@ -128,6 +147,7 @@ def run_saved(script: str, main: Callable[[], Awaitable[int]]) -> int:
         n += 1
         folder = base / f"{stem}_{n}"
     folder.mkdir()
+    _folder = folder
 
     meta: Dict[str, Any] = {
         "eval": eval_name,
@@ -164,6 +184,7 @@ def run_saved(script: str, main: Callable[[], Awaitable[int]]) -> int:
         tee_out.finish()
         tee_err.finish()
         file.close()
+        _folder = None
         if bad_args:
             shutil.rmtree(folder)
         else:

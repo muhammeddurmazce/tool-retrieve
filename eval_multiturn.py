@@ -44,6 +44,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
 from conversation import MAX_CONTEXT_TURNS, ConversationState
 from eval_retrieval import INFRA_ERROR_CODES, select_items
+import llm_trace
 from run_log import note, run_saved
 from tools_pool import ALL_TOOLS
 
@@ -237,12 +238,15 @@ async def run_conversation(orch: AssistantOrchestrator, conv: dict, verbose: boo
     for k, spec in enumerate(conv["turns"], 1):
         context_turns = min(len(state.turns), MAX_CONTEXT_TURNS)
         pending_before = len(state.pending)
+        label = f"{conv['name']} / tur {k}"
         try:
-            run = await asyncio.wait_for(orch.handle_message_detailed(spec["query"], state),
-                                         timeout=TURN_TIMEOUT)
+            with llm_trace.capture() as calls:
+                run = await asyncio.wait_for(orch.handle_message_detailed(spec["query"], state),
+                                             timeout=TURN_TIMEOUT)
         except Exception as exc:
             turn_problems.append((k, [f"altyapı hatası: {type(exc).__name__}: {exc}"[:200]]))
             print(f"    Tur {k}: {spec['query']!r}\n      HATA: {type(exc).__name__}: {exc}"[:300])
+            llm_trace.report(label, calls, failed=True)
             break
         executed, problems = check_turn(spec, run, state)
         for name in executed:
@@ -257,6 +261,7 @@ async def run_conversation(orch: AssistantOrchestrator, conv: dict, verbose: boo
         else:
             print(f"      bağlam: {context_turns} önceki tur (en fazla {MAX_CONTEXT_TURNS}), "
                   f"{pending_before} bekleyen işlem | asistan: {_short(run.response, 160)!r}")
+        llm_trace.report(label, calls, failed=bool(problems))
         turn_problems.append((k, problems))
     total_problems = []
     for name, n in conv.get("totals", {}).items():
@@ -285,7 +290,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
     parser.add_argument("--verbose", action="store_true",
                         help="başarılı turlarda da planı ve araç argümanlarını yazdır (hatalı turlarda hep yazdırılır)")
+    llm_trace.add_argument(parser)
     args = parser.parse_args(argv)
+    llm_trace.setup(args.llm_output)
 
     unknown = {t for c in CONVERSATIONS for spec in c["turns"]
                for key in ("run", "forbid") for t in spec.get(key, set()) if t not in ALL_TOOLS}

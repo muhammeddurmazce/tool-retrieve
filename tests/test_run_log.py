@@ -69,6 +69,13 @@ class RunLogTests(unittest.TestCase):
             self.assertEqual(self._run(main, tmp)[0], 2)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_unencodable_character_does_not_crash(self):
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding="cp1254")
+        run_log.safe_write(stream, "ğ │ 🙂")
+        stream.flush()
+        self.assertEqual(raw.getvalue().decode("cp1254"), "ğ ? ?")
+
     def test_off_disables_saving(self):
         async def main():
             return 0

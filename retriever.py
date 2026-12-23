@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 
 from langchain_core.tools import BaseTool
 
+import llm_trace
 from config import get_embeddings, get_router_llm
 from tools_pool import (
     ALL_TOOLS,
@@ -728,10 +729,7 @@ ALT SORGULAR VE ADAYLAR:
         prompt = self._build_reranker_prompt(task_instruction, ambiguous)
 
         try:
-            result = await asyncio.wait_for(
-                self.selector_llm.ainvoke(prompt),
-                timeout=self.reranker_timeout,
-            )
+            result = await llm_trace.call("reranker", self.selector_llm, prompt, self.reranker_timeout)
             if isinstance(result, SelectedTools):
                 selections = list(result.selections)
             elif result is None:
@@ -741,6 +739,7 @@ ALT SORGULAR VE ADAYLAR:
                 selections = self._parse_text_selections(content, ambiguous)
         except Exception as exc:
             timed_out = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+            llm_trace.mark_problem("reranker", f"{type(exc).__name__}: {exc}")
             if timed_out:
                 logger.warning(
                     f" [Tool RAG | LLM Seçici] {self.reranker_timeout:.0f} sn içinde yanıt "

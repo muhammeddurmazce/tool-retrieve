@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+import llm_trace
 from config import get_router_llm
 from conversation import ConversationState, DoneAction, PendingAction, quote_found
 from retriever import DomainToolRetriever, ToolRetrievalResult
@@ -432,11 +433,10 @@ Planlama Kuralları:
 """
         last_exc: Optional[Exception] = None
         attempt_prompt = prompt
+        step = "planlayıcı (yeniden planlama)" if feedback else "planlayıcı"
         for attempt in range(1, self.planner_retries + 2):
             try:
-                out = await asyncio.wait_for(
-                    self.planner_llm.ainvoke(attempt_prompt), timeout=self.llm_timeout
-                )
+                out = await llm_trace.call(step, self.planner_llm, attempt_prompt, self.llm_timeout)
                 if out is None:
                     raise PlanningError("Planlayıcı boş çıktı döndürdü.")
                 if isinstance(out, AssistantPlan):
@@ -448,6 +448,7 @@ Planlama Kuralları:
                     f"{self.llm_timeout:.0f} sn içinde yanıt gelmedi"
                     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) else f"{type(exc).__name__}: {exc}"
                 )
+                llm_trace.mark_problem(step, reason)
                 logger.warning(f"[Asistan] Planlama denemesi {attempt} başarısız: {reason}")
                 if self.planner_mode == "text" and not isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
                     # Bir sonraki denemede modele hatayı göster.
@@ -1220,7 +1221,7 @@ Kurallar:
 {chr(10).join(blocks)}
 """
         try:
-            ai_msg = await asyncio.wait_for(self.synthesizer_llm.ainvoke(prompt), timeout=self.llm_timeout)
+            ai_msg = await llm_trace.call("yanıt sentezi", self.synthesizer_llm, prompt, self.llm_timeout)
             text = clean_thinking(ai_msg.content)
             if text:
                 return text
@@ -1303,7 +1304,7 @@ Kurallar:
                 f"<kullanici_mesaji>\n{user_query}\n</kullanici_mesaji>"
             )
             try:
-                ai_msg = await asyncio.wait_for(self.synthesizer_llm.ainvoke(prompt), timeout=self.llm_timeout)
+                ai_msg = await llm_trace.call("sohbet yanıtı", self.synthesizer_llm, prompt, self.llm_timeout)
                 reply = clean_thinking(ai_msg.content)
             except Exception:
                 reply = "Merhaba! İK, e-posta, finans, IT ve ofis işlerinizde yardımcı olabilirim."
@@ -1465,7 +1466,7 @@ null olsun. Beklenen anahtarlar: {", ".join(t.task_id for t, _ in failed)}
         last_exc: Optional[Exception] = None
         for attempt in range(1, self.planner_retries + 2):
             try:
-                out = await asyncio.wait_for(self.synthesizer_llm.ainvoke(prompt), timeout=self.llm_timeout)
+                out = await llm_trace.call("yeniden atama", self.synthesizer_llm, prompt, self.llm_timeout)
                 text = clean_thinking(out.content)
                 start = text.find("{")
                 if start == -1:
@@ -1477,6 +1478,7 @@ null olsun. Beklenen anahtarlar: {", ".join(t.task_id for t, _ in failed)}
                 return {t.task_id: obj[t.task_id] for t, _ in failed}
             except Exception as exc:
                 last_exc = exc
+                llm_trace.mark_problem("yeniden atama", f"{type(exc).__name__}: {exc}")
                 logger.warning(f"[Asistan] Yeniden atama denemesi {attempt} başarısız: {type(exc).__name__}: {exc}")
         raise PlanningError(f"{type(last_exc).__name__}: {last_exc}")
 

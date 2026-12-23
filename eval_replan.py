@@ -33,6 +33,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from assistant import DEFAULT_PROFILE, NO_TOOL_RECOVERY_MODES, PROFILES, AssistantOrchestrator
 from eval_retrieval import SCENARIOS, check_scenario, select_items
+import llm_trace
 from run_log import note, run_saved
 from tools_pool import READ_ONLY_TOOLS
 
@@ -124,7 +125,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--reroute-margin", default="off", help="skor yönlendirmesi eşiği veya 'off'")
     parser.add_argument("--domain-fallback", action="store_true",
                         help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
+    llm_trace.add_argument(parser)
     args = parser.parse_args(argv)
+    llm_trace.setup(args.llm_output)
 
     modes = [m.strip() for m in (args.modes or PROFILES[args.profile]["no_tool_recovery"]).split(",") if m.strip()]
     bad = [m for m in modes if m not in NO_TOOL_RECOVERY_MODES]
@@ -152,7 +155,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             for k in indexes:
                 label = sc["name"] + (f" #{k + 1}" if args.each_task and not args.clean else "")
                 for mode in modes:
-                    r = await run_one(sc, mode, opts, args.clean, k)
+                    with llm_trace.capture() as calls:
+                        r = await run_one(sc, mode, opts, args.clean, k)
                     if r["info"].get("skipped"):
                         continue
                     rows.setdefault((label, mode), []).append(r)
@@ -164,6 +168,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         print(f"           yeniden planlama: {r['replans']}")
                     for p in r["problems"]:
                         print(f"           ! {p}")
+                    llm_trace.report(f"{label} | {mode}", calls, failed=not r["ok"])
 
     print(f"\n### Özet ({kind})")
     labels = list(dict.fromkeys(label for label, _ in rows))
