@@ -8,8 +8,10 @@
 2. **Plan doğrulama** (kod): şema, tekrarlı id, geçersiz ve döngüsel bağımlılık kontrol edilir.
 3. **Her alt istek** (bağımsızlar paralel, bağımlılar sırayla):
    - Araç araması ajanın kendi alanında yapılır, en iyi 4 aday ajana bağlanır (`retriever.DEFAULT_AGENT_TOP_K`).
-   - Alan dışı skor yönlendirmesi (`reroute_margin`) varsayılan olarak kapalıdır: dev'de planlayıcı hiç yanlış ajan seçmedi, yönlendirme ise doğru seçimleri bozdu. Açmak için eşik verin ve önce `--reroute-sweep` ile ölçün. Ajan hiç araç çalıştırmadan "uygun araç yok" derse yapılan tek seferlik global ikinci deneme açık kalır.
+   - Alan taşıma (`domain_fallback`) varsayılan olarak kapalıdır: istek planlayıcının seçtiği ajanda kalır, ajana yalnızca kendi alanının adayları bağlanır (başka alanın adayı daha yüksek skorlu olsa bile). Alanında aday yoksa ajan "uygun araç yok" der. `domain_fallback=True` eski davranıştır: retriever başka alanın adayı belirgin öndeyse global sonuçlara geçer, istek araçların bulunduğu alanın ajanına taşınır (çok turlu ölçümde doğru seçilmiş mail işini İK'ya taşıdı).
+   - Alan dışı skor yönlendirmesi (`reroute_margin`) varsayılan olarak kapalıdır: dev'de planlayıcı hiç yanlış ajan seçmedi, yönlendirme ise doğru seçimleri bozdu. Açmak için eşik verin ve önce `--reroute-sweep` ile ölçün. Ajan hiç araç çalıştırmadan "uygun araç yok" derse aşağıdaki tur içi yeniden planlama devreye girer.
    - Ajan aracı çağırır, eksik bilgiyi sorar, uygun araç olmadığını söyler veya koşulun sağlanmadığını bildirir.
+   - **Tur içi yeniden planlama** (`no_tool_recovery="replan"`, varsayılan): bir ajan hiç araç çalıştırmadan "uygun araç yok" derse asistan (planlayıcı) bu turda bir kez, yapılamayanların ve bu turda yapılanların geri bildirimiyle yeniden planlar: işi başka bir ajana verir ya da bırakır. Kod güvenceleri: yalnızca yapılamayan alt istekler ve onları bekleyenler aynı `task_id` ile yeniden planlanabilir (yapılmış bir işlem tekrar çalışmaz, yeni işlem eklenmez), yapılamayan istek onu deneyen ajana tekrar verilemez, bu turda yapılmış işlere bağımlılık korunur. `"global"` eski davranıştır (kod global aramayla yönlendirir), `"off"` hiçbir şey yapmaz.
 4. **Sentez** (1 LLM çağrısı): sonuçlar tek bir Türkçe yanıtta birleştirilir. Değerler yalnızca ham araç çıktılarından alınır.
 5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir. Önceki turlardan ajana iki ayrı kanal gider:
    - *Kullanıcının sözleri*: alıntılar yalnızca kullanıcının kendi sözlerine (yeni mesaj, önceki kullanıcı mesajları, işlemlerin saklanan alıntıları) karşı doğrulanır. Asistanın yanıtları, planlayıcının talimat ve koşul metinleri, ajanın soruları ve araç çıktıları alıntı sayılmaz; böylece planlayıcının eklediği bir değer çok turda da ajana "kullanıcının sözü" olarak ulaşmaz. Karma ve tam modda önceki kullanıcı mesajları da, yalnızca atıf çözmek için, ayrı bir bölümde verilir.
@@ -50,6 +52,8 @@ python eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
 python eval_planner.py --set dev --repeat 3
 python eval_planner.py --set heldout --repeat 3
 python eval_multiturn.py --repeat 3                 # çok turlu konuşmalar (--only a,g / --verbose)
+python eval_replan.py --repeat 3                    # yanlış ajan enjeksiyonu: replan / global / off
+python eval_replan.py --clean --repeat 3            # enjeksiyonsuz: döngü normal akışı bozuyor mu
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
 python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)

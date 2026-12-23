@@ -595,9 +595,13 @@ ZORUNLU YÜRÜTME KURALLARI:
         user_quotes: Optional[List[str]] = None,
         previous_results: str = "",
         previous_user_messages: Optional[List[str]] = None,
+        cross_domain_fallback: bool = True,
     ) -> AgentExecutionResult:
         """
         Tek bir alt isteği yürütür.
+
+        cross_domain_fallback=False: ajanın kendi araç aramaları, kendi alanında aday varken
+        başka alanın daha yüksek skorlu adaylarına geçmez (DomainToolRetriever.retrieve).
 
         tools verilirse (orchestrator retrieval'ı önceden yaptıysa) onları
         kullanır; verilmezse retriever ile kendi alanında arama yapar.
@@ -625,7 +629,8 @@ ZORUNLU YÜRÜTME KURALLARI:
                 return _result(error_code="TOOL_RETRIEVAL_ERROR", error="Retriever verilmedi.")
             try:
                 retrieval = await retriever.retrieve(
-                    task_instruction, search_queries, domain=self.domain
+                    task_instruction, search_queries, domain=self.domain,
+                    cross_domain_fallback=cross_domain_fallback,
                 )
             except Exception as exc:
                 return _result(error_code="TOOL_RETRIEVAL_ERROR", error=f"Tool retrieval hatası: {exc}")
@@ -731,7 +736,8 @@ ZORUNLU YÜRÜTME KURALLARI:
                 return meta("Ek araç arama hakkı doldu veya arama ifadesi boş.")
 
             tool_searches_used += 1
-            found = await retriever.retrieve(need, [need], domain=self.domain)
+            found = await retriever.retrieve(need, [need], domain=self.domain,
+                                             cross_domain_fallback=cross_domain_fallback)
             # ALAN KİLİDİ: ek arama yalnızca ajanın kendi alanındaki araçları bağlar.
             # Retriever kendi alanında aday bulamazsa global aramaya düşer; o araçlar
             # başka bir ajanın işidir.

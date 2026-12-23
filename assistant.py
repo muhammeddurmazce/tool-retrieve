@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -132,6 +132,15 @@ class PlanningError(RuntimeError):
 
 
 USER_CONTEXT_MODES = ("mixed", "quote", "full", "none")
+NO_TOOL_RECOVERY_MODES = ("replan", "global", "off")
+# Ajanın hiç gerçek araç çalıştırmadan "bu işi yapamam" dediği sonuç kodları.
+NO_TOOL_CODES = {"NO_TOOL_EXECUTED", "TOOL_NOT_AVAILABLE", "NO_SUITABLE_TOOL"}
+
+
+def is_no_tool_result(res: AgentExecutionResult) -> bool:
+    """Ajan hiçbir gerçek araç çalıştırmadan uygun araç olmadığını bildirdi mi?"""
+    return (not res.success and res.error_code in NO_TOOL_CODES
+            and not any(r.is_real_call for r in res.execution_records))
 
 
 def _fold_for_quote(text: str) -> str:
@@ -195,6 +204,8 @@ class AssistantRun:
     response: str
     plan: Optional[AssistantPlan] = None
     results: List[AgentExecutionResult] = field(default_factory=list)
+    # Tur içi yeniden planlama kayıtları, ör. "task_2: finance_agent -> office_agent".
+    replans: List[str] = field(default_factory=list)
 
     @property
     def executed_tools(self) -> List[str]:
@@ -232,6 +243,8 @@ class AssistantOrchestrator:
         pass_user_message: bool = True,
         user_context: str = "mixed",
         reroute_margin: Optional[float] = None,
+        no_tool_recovery: str = "replan",
+        domain_fallback: bool = False,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -268,6 +281,23 @@ class AssistantOrchestrator:
         # (dev #80; çok turlu ölçümde e, g, h). Kod ve seçenek duruyor; açmak için eşik verin
         # (eski varsayılan 0.05) ve önce eval_retrieval.py --set dev --reroute-sweep ile ölçün.
         self.reroute_margin = reroute_margin
+        # Ajan hiç araç çalıştırmadan "uygun araç yok" derse:
+        #   "replan": (varsayılan) asistan (planlayıcı) bu turda bir kez, yapılamayanların
+        #             geri bildirimiyle yeniden planlar; başka bir ajana verir veya bırakır.
+        #   "global": kod, alan filtresiz aramada en iyi aracın alanına bir kez yönlendirir (eski).
+        #   "off":    hiçbir şey yapılmaz; sonuç kullanıcıya "yapılamadı" diye bildirilir.
+        # domain_fallback: planlayıcının seçtiği ajanın araçları aranırken
+        #   False (varsayılan): yalnızca o ajanın alanı aranır ve istek o ajanda kalır. Alanında
+        #          aday yoksa ajan "uygun araç yok" der, kararı no_tool_recovery verir.
+        #   True:  eski davranış. Retriever, başka alanın en iyi adayı cross_domain_margin kadar
+        #          öndeyse kendi alan adaylarını bırakıp global sonuçlara geçer; kendi alanından
+        #          aday kalmazsa istek, araçların bulunduğu alanın ajanına taşınır. Çok turlu
+        #          ölçümde (g) doğru seçilmiş mail işini İK'ya taşıdı; planlayıcı dev'de yanlış
+        #          ajan seçmediği için bu yolun düzelttiği bir durum ölçülmedi.
+        self.domain_fallback = domain_fallback
+        if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:
+            raise ValueError(f"no_tool_recovery şunlardan biri olmalı: {NO_TOOL_RECOVERY_MODES}")
+        self.no_tool_recovery = no_tool_recovery
         if user_context not in USER_CONTEXT_MODES:
             raise ValueError(f"user_context şunlardan biri olmalı: {USER_CONTEXT_MODES}")
         self.user_context = user_context if pass_user_message else "none"
@@ -278,7 +308,7 @@ class AssistantOrchestrator:
 
     # ------------------------------------------------------------- planning
 
-    async def _plan_tasks(self, user_query: str, context: str = "") -> AssistantPlan:
+    async def _plan_tasks(self, user_query: str, context: str = "", feedback: str = "") -> AssistantPlan:
         today = now_local().date().isoformat()
         prompt = f"""Sen kurumsal bir ön yüz Asistanısın. Bugünün tarihi: {today} (Europe/Istanbul).
 Kullanıcının mesajını analiz et ve içindeki işlemleri, her biri TEK bir sistem işlemi olan alt isteklere ayır. Her alt istek ayrı çalıştırılır; sırayı ve sonucu sen yönetirsin.
@@ -336,7 +366,7 @@ Planlama Kuralları:
    değildir, "araç muayenesi randevusu" havuz aracı kiralamak değildir. Mesajın bir kısmı kapsam
    dışıysa yalnızca o kısmı atla, diğer işlemleri planla. Mesajın tamamı kapsam dışıysa
    needs_agents=true ve tasks=[] döndür; kapsam dışı kısmı asistan kullanıcıya ayrıca bildirecek.
-{self._context_rules(context)}{self._plan_format_rules()}
+{self._context_rules(context)}{self._replan_rules(feedback)}{self._plan_format_rules()}
 <kullanici_mesaji>
 {user_query}
 </kullanici_mesaji>
@@ -367,6 +397,23 @@ Planlama Kuralları:
                         + str(exc)[:300] + "\nYalnızca geçerli JSON döndür."
                     )
         raise PlanningError(f"Plan oluşturulamadı: {last_exc}")
+
+    @staticmethod
+    def _replan_rules(feedback: str) -> str:
+        """Tur içi yeniden planlamada geri bildirim kuralı ve bloğu; ilk planlamada boş."""
+        if not feedback:
+            return ""
+        return f"""12. YENİDEN PLANLAMA: Bu mesaj için bir plan yapıldı ve çalıştırıldı. <yeniden_planlama> bloğundaki
+   alt istekler yapılamadı: atanan ajanın araçları işi karşılamadı. Yalnızca bu alt istekleri, AYNI
+   task_id ile yeniden planla:
+   a) Ajan rehberinde bu işi açıkça yapan BAŞKA bir ajan varsa alt isteği ona ver. Yapılamadığı
+      ajana tekrar verme. Rehberde bu işi yapan bir ajan yoksa o alt isteği planlama; zorla benzer
+      bir ajana atama (kural 10).
+   b) Yapılamayan bir alt isteği bekleyen alt istekleri de aynı task_id ile planla.
+   c) Bu turda yapılmış alt istekleri planlama; verisine ihtiyaç varsa `depends_on` ile onlara bağlan.
+      Yeni işlem ekleme. Yeniden planlanacak bir şey yoksa needs_agents=true ve tasks=[] döndür.
+{feedback}
+"""
 
     @staticmethod
     def _context_rules(context: str) -> str:
@@ -465,10 +512,13 @@ Planlama Kuralları:
         return AssistantPlan.model_validate(obj)
 
     @staticmethod
-    def _validate_plan(plan: AssistantPlan) -> Tuple[List[AgentTaskPlan], Dict[str, str]]:
+    def _validate_plan(
+        plan: AssistantPlan, external: Optional[Set[str]] = None
+    ) -> Tuple[List[AgentTaskPlan], Dict[str, str]]:
         """
         Tekrarlı task_id'leri yeniden adlandırır, öz/bilinmeyen bağımlılıkları
-        temizler ve döngüdeki görevleri tespit eder.
+        temizler ve döngüdeki görevleri tespit eder. external: planda olmayan ama bu turda
+        tamamlanmış (bağımlılık olarak kalabilecek) alt isteklerin id'leri.
         Döner: (geçerli görevler, {task_id: hata nedeni})
         """
         tasks: List[AgentTaskPlan] = []
@@ -491,6 +541,8 @@ Planlama Kuralları:
             for d in dict.fromkeys(t.depends_on):
                 if d == t.task_id:
                     logger.warning(f"[Asistan] {t.task_id} kendine bağımlı; bağımlılık kaldırıldı.")
+                elif d not in ids and d in (external or set()):
+                    deps.append(d)
                 elif d not in ids:
                     logger.warning(f"[Asistan] {t.task_id} bilinmeyen '{d}' görevine bağımlı; kaldırıldı.")
                 else:
@@ -498,11 +550,12 @@ Planlama Kuralları:
             cleaned.append(t.model_copy(update={"depends_on": deps}))
 
         # Kahn algoritması: sıralanamayan görevler döngüdedir (veya döngüye bağlıdır).
-        indeg = {t.task_id: len(t.depends_on) for t in cleaned}
+        indeg = {t.task_id: len([d for d in t.depends_on if d in ids]) for t in cleaned}
         children: Dict[str, List[str]] = {t.task_id: [] for t in cleaned}
         for t in cleaned:
             for d in t.depends_on:
-                children[d].append(t.task_id)
+                if d in ids:
+                    children[d].append(t.task_id)
         queue = [tid for tid, n in indeg.items() if n == 0]
         ordered: List[str] = []
         while queue:
@@ -528,8 +581,9 @@ Planlama Kuralları:
         Alt isteğin araçlarını ajanın alanında arar ve ALAN KİLİDİ uygular:
         - Kendi alanında aday varsa yalnızca onlar bağlanır; global aramadan
           gelen başka alan araçları bağlanmaz (karışık alan yok).
-        - Hiç kendi alan adayı yoksa istek, en yüksek skorlu aracın alanındaki
-          ajana yönlendirilir ve yalnızca o alanın araçları bağlanır.
+        - Hiç kendi alan adayı yoksa: domain_fallback=False (varsayılan) ise araç
+          bağlanmaz, istek ajanda kalır (ajan "uygun araç yok" der); True ise istek en
+          yüksek skorlu aracın alanındaki ajana yönlendirilir ve o alanın araçları bağlanır.
         Döner: (ajan, araçlar, notlar, primary araçlar)
         """
         notes: List[str] = []
@@ -537,8 +591,9 @@ Planlama Kuralları:
         if agent is None:
             return None, [], [f"Tanımsız ajan: {task.agent_id}"], set()
 
+        strict = dict(cross_domain_fallback=self.domain_fallback)
         retrieval = await self.retriever.retrieve(
-            task.task_instruction, task.search_queries, domain=agent.domain
+            task.task_instruction, task.search_queries, domain=agent.domain, **strict
         )
         # Alan dışı skor yönlendirmesi: kendi alanında aday olsa bile başka alandaki en iyi
         # araç belirgin farkla öndeyse istek o alanın ajanına verilir.
@@ -548,7 +603,7 @@ Planlama Kuralları:
             target = self.agent_by_domain.get(target_domain)
             if target is not None and target is not agent:
                 moved = await self.retriever.retrieve(
-                    task.task_instruction, task.search_queries, domain=target_domain
+                    task.task_instruction, task.search_queries, domain=target_domain, **strict
                 )
                 if any(TOOL_DOMAINS.get(t.name) == target_domain for t in moved.tools):
                     msg = (
@@ -570,6 +625,12 @@ Planlama Kuralları:
                 notes.append(f"Alan dışı adaylar bağlanmadı: {[t.name for t in foreign]}")
                 logger.info(f"[Asistan | Alan Kilidi] {task.task_id}: alan dışı adaylar bağlanmadı: "
                             f"{[t.name for t in foreign]}")
+        elif foreign and not self.domain_fallback:
+            msg = (f"{agent.agent_id} alanında aday bulunamadı; alan dışı adaylar bağlanmadı: "
+                   f"{[t.name for t in foreign]}")
+            logger.info(f"[Asistan | Alan Kilidi] {task.task_id}: {msg}")
+            notes.append(msg)
+            tools = []
         elif foreign:
             target_domain = TOOL_DOMAINS.get(foreign[0].name)
             target = self.agent_by_domain.get(target_domain)
@@ -761,6 +822,7 @@ Planlama Kuralları:
                 condition=task.condition,
                 previous_results="\n".join(f"- {line}" for line in uctx.previous_results),
                 previous_user_messages=uctx.previous_messages,
+                cross_domain_fallback=self.domain_fallback,
             )
             result = await agent.run(tools=tools, notes=notes, primary_tools=primary, **run_kwargs)
 
@@ -768,11 +830,8 @@ Planlama Kuralları:
             # diye döndüyse (planlayıcı isteği yanlış ajana vermiş olabilir),
             # tüm araçlarda arayıp isteği doğru alanın ajanına bir kez yönlendir.
             # Ajan bilgi istediyse veya koşul sağlanmadıysa doğru araç zaten elindedir.
-            if (
-                not result.success
-                and result.error_code in {"NO_TOOL_EXECUTED", "TOOL_NOT_AVAILABLE", "NO_SUITABLE_TOOL"}
-                and not any(r.is_real_call for r in result.execution_records)
-            ):
+            # "replan" modunda bu karar asistana (yeniden planlama) bırakılır.
+            if self.no_tool_recovery == "global" and is_no_tool_result(result):
                 rerouted = await self._global_reroute(task, agent)
                 if rerouted is not None:
                     target, target_tools, note, target_primary = rerouted
@@ -811,11 +870,15 @@ Planlama Kuralları:
     async def _execute_plan(
         self, plan: AssistantPlan, user_query: str = "", context: str = "",
         conversation: Optional[ConversationState] = None,
+        completed_before: Optional[Dict[str, AgentExecutionResult]] = None,
     ) -> List[AgentExecutionResult]:
-        tasks, problems = self._validate_plan(plan)
+        """completed_before: bu turda daha önce tamamlanmış alt istekler (yeniden planlamada
+        bağımlılık olarak kullanılır; sonuç listesine eklenmez)."""
+        before = dict(completed_before or {})
+        tasks, problems = self._validate_plan(plan, external=set(before))
         order = [t.task_id for t in tasks]
 
-        completed: Dict[str, AgentExecutionResult] = {}
+        completed: Dict[str, AgentExecutionResult] = dict(before)
         for t in tasks:
             if t.task_id in problems:
                 completed[t.task_id] = self._failed_result(t, "CYCLIC_DEPENDENCY", problems[t.task_id])
@@ -1021,8 +1084,114 @@ Kurallar:
                         f"alıntı={t.user_quotes} | search_queries={t.search_queries}{deps}{cond}")
 
         results = await self._execute_plan(plan, user_query, plan_ctx, conversation)
+        replans: List[str] = []
+        if self.no_tool_recovery == "replan":
+            plan, results, replans = await self._replan_no_tool(plan, results, user_query, plan_ctx, conversation)
         response = await self._synthesize_final_response(user_query, results, last_ctx)
-        return AssistantRun(response=response, plan=plan, results=results)
+        return AssistantRun(response=response, plan=plan, results=results, replans=replans)
+
+    # ---------------------------------------------------------------- replan
+
+    @staticmethod
+    def replan_feedback(retry: List[Tuple[AgentTaskPlan, AgentExecutionResult]],
+                        done: List[Tuple[AgentTaskPlan, AgentExecutionResult]]) -> str:
+        """Planlayıcıya giden geri bildirim bloğu: yapılamayanlar ve bu turda yapılanlar."""
+        lines = ["<yeniden_planlama>", "Yapılamayan alt istekler (aynı task_id ile yeniden planla):"]
+        for t, r in retry:
+            said = " / ".join(f'"{q}"' for q in t.user_quotes) or "-"
+            if is_no_tool_result(r):
+                why = (" | ".join(r.abstentions) or r.error or "uygun araç yok")[:240]
+                lines.append(f"- {t.task_id} [{r.agent_id} ajanında uygun araç yok] {t.task_instruction} | "
+                             f"kullanıcının sözleri: {said} | ajanın notu: {why}")
+            else:
+                lines.append(f"- {t.task_id} [{t.agent_id}; {', '.join(t.depends_on)} işlemini bekliyordu] "
+                             f"{t.task_instruction} | kullanıcının sözleri: {said}")
+        if done:
+            lines.append("Bu turda yapılmış alt istekler (tekrar planlama):")
+            for t, r in done:
+                lines.append(f"- {t.task_id} [{r.agent_id}] {t.task_instruction} => YAPILDI")
+        lines.append("</yeniden_planlama>")
+        return "\n".join(lines)
+
+    async def _replan_no_tool(
+        self,
+        plan: AssistantPlan,
+        results: List[AgentExecutionResult],
+        user_query: str,
+        context: str,
+        conversation: Optional[ConversationState],
+    ) -> Tuple[AssistantPlan, List[AgentExecutionResult], List[str]]:
+        """
+        Ajan hiç araç çalıştırmadan "uygun araç yok" dediyse asistan bu turda bir kez yeniden
+        planlar. Kod güvenceleri: yalnızca yapılamayan alt istekler ve onları bekleyenler aynı
+        task_id ile yeniden planlanabilir (yapılmış bir işlem tekrar çalışmaz, yeni işlem
+        eklenmez); yapılamayan alt istek, onu deneyen ajana tekrar verilemez. Yeniden planlama
+        başarısız olur veya öneri gelmezse ilk sonuçlar aynen kalır.
+        """
+        by_id = {r.task_id: r for r in results}
+        tasks = {t.task_id: t for t in plan.tasks}
+        failed = {tid for tid, r in by_id.items() if is_no_tool_result(r) and tid in tasks}
+        if not failed:
+            return plan, results, []
+        # Yapılamayanları (dolaylı) bekleyen ve bu yüzden çalışmayan alt istekler.
+        retry = set(failed)
+        changed = True
+        while changed:
+            changed = False
+            for tid, t in tasks.items():
+                if tid not in retry and by_id.get(tid) is not None and by_id[tid].error_code == "DEPENDENCY_FAILED" \
+                        and any(d in retry for d in t.depends_on):
+                    retry.add(tid)
+                    changed = True
+        done = {tid: r for tid, r in by_id.items() if r.success}
+        feedback = self.replan_feedback(
+            [(tasks[tid], by_id[tid]) for tid in tasks if tid in retry],
+            [(tasks[tid], done[tid]) for tid in tasks if tid in done],
+        )
+        logger.info(f"[Asistan | Yeniden planlama] Uygun aracı olmayan alt istekler: {sorted(failed)}")
+        try:
+            new_plan = await self._plan_tasks(user_query, context, feedback)
+        except PlanningError as exc:
+            logger.warning(f"[Asistan] Yeniden planlama başarısız, ilk sonuçlar kalıyor: {exc}")
+            return plan, results, []
+
+        kept: List[AgentTaskPlan] = []
+        for t in new_plan.tasks:
+            if t.task_id not in retry:
+                logger.warning(f"[Asistan] Yeniden planlama: {t.task_id} yapılamayanlar arasında değil; atlandı.")
+                continue
+            # Yalnızca işi gerçekten deneyip "uygun araç yok" diyen ajan yasaktır. Planlayıcının
+            # ilk seçtiği ajan, istek ona hiç ulaşmadan başka alana taşındıysa yeniden seçilebilir.
+            if t.task_id in failed and t.agent_id == by_id[t.task_id].agent_id:
+                logger.info(f"[Asistan] Yeniden planlama: {t.task_id} yine {t.agent_id} ajanına verildi; atlandı.")
+                continue
+            if any(k.task_id == t.task_id for k in kept):
+                continue
+            allowed = {k for k in retry} | set(done)
+            kept.append(t.model_copy(update={"depends_on": [d for d in t.depends_on if d in allowed]}))
+        if not kept:
+            logger.info("[Asistan] Yeniden planlama başka bir ajan önermedi; ilk sonuçlar kalıyor.")
+            return plan, results, [f"{tid}: {by_id[tid].agent_id} -> - (öneri yok)" for tid in sorted(failed)]
+
+        kept_ids = {t.task_id for t in kept}
+        new_results = await self._execute_plan(
+            AssistantPlan(needs_agents=True, tasks=kept), user_query, context, conversation,
+            completed_before=done,
+        )
+        new_by_id = {r.task_id: r for r in new_results}
+        replans: List[str] = []
+        for tid in sorted(retry):
+            if tid in kept_ids:
+                new_agent = next(t.agent_id for t in kept if t.task_id == tid)
+                note = f"asistan yeniden planladı: {by_id[tid].agent_id} -> {new_agent}"
+                new_by_id[tid].notes = list(new_by_id[tid].notes) + [note]
+                replans.append(f"{tid}: {by_id[tid].agent_id} -> {new_agent}")
+            elif tid in failed:
+                replans.append(f"{tid}: {by_id[tid].agent_id} -> - (öneri yok)")
+        merged_tasks = [next(t for t in kept if t.task_id == tid) if tid in kept_ids else t for tid, t in tasks.items()]
+        merged_results = [new_by_id.get(r.task_id, r) for r in results]
+        logger.info(f"[Asistan | Yeniden planlama] {replans}")
+        return plan.model_copy(update={"tasks": merged_tasks}), merged_results, replans
 
     async def handle_message(self, user_query: str, conversation: Optional[ConversationState] = None) -> str:
         return (await self.handle_message_detailed(user_query, conversation)).response

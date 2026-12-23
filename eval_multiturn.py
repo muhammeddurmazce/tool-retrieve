@@ -29,6 +29,7 @@ da tarar). Tarihler çalıştırma gününe göredir.
     python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
     python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
     python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
+    python eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
 """
 
 import argparse
@@ -217,6 +218,8 @@ def print_turn(run, context_turns: int, pending_before: int) -> None:
                 print(f"        çalıştı: {r.tool_name} args={r.args}")
         for m in res.missing_info:
             print(f"        sordu: {m.get('missing')} -> {_short(m.get('question', ''), 160)!r}")
+    if getattr(run, "replans", None):
+        print(f"      yeniden planlama: {run.replans}")
     print(f"      asistan: {_short(run.response)!r}")
 
 
@@ -240,7 +243,8 @@ async def run_conversation(orch: AssistantOrchestrator, conv: dict, verbose: boo
         for name in executed:
             counts[name] = counts.get(name, 0) + 1
         mark = "OK  " if not problems else "HATA"
-        print(f"    [{mark}] Tur {k}: {spec['query']!r} | çalışan={executed}")
+        rp = f" | yeniden planlama={run.replans}" if getattr(run, "replans", None) else ""
+        print(f"    [{mark}] Tur {k}: {spec['query']!r} | çalışan={executed}{rp}")
         for p in problems:
             print(f"      ! {p}")
         if verbose or problems:
@@ -268,6 +272,10 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="konuşma seçimi: harf (a,g), sıra numarası (1,7) veya addaki bir metin")
     parser.add_argument("--reroute-margin", default=None,
                         help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
+    parser.add_argument("--no-tool-recovery", default=None,
+                        help="'uygun araç yok' sonrası: replan, global veya off; verilmezse varsayılan")
+    parser.add_argument("--domain-fallback", action="store_true",
+                        help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
     parser.add_argument("--verbose", action="store_true",
                         help="başarılı turlarda da planı ve araç argümanlarını yazdır (hatalı turlarda hep yazdırılır)")
     args = parser.parse_args(argv)
@@ -292,12 +300,18 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"--only {args.only!r} hiçbir konuşmayla eşleşmedi.")
             return 2
 
-    if args.reroute_margin is None:
-        orch = AssistantOrchestrator()
-    else:
-        margin = None if args.reroute_margin.lower() in {"off", "none", "kapalı"} else float(args.reroute_margin)
-        orch = AssistantOrchestrator(reroute_margin=margin)
-    print(f"Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'}")
+    kwargs = {}
+    if args.reroute_margin is not None:
+        kwargs["reroute_margin"] = (None if args.reroute_margin.lower() in {"off", "none", "kapalı"}
+                                    else float(args.reroute_margin))
+    if args.no_tool_recovery is not None:
+        kwargs["no_tool_recovery"] = args.no_tool_recovery
+    if args.domain_fallback:
+        kwargs["domain_fallback"] = True
+    orch = AssistantOrchestrator(**kwargs)
+    print(f"Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'} | "
+          f"alan taşıma: {'açık' if getattr(orch, 'domain_fallback', True) else 'kapalı'} | "
+          f"'uygun araç yok' sonrası: {getattr(orch, 'no_tool_recovery', 'global')}")
     results: Dict[str, List[Tuple[bool, List[Tuple[int, List[str]]], float]]] = {c["name"]: [] for c in convs}
     for rep in range(max(1, args.repeat)):
         if args.repeat > 1:

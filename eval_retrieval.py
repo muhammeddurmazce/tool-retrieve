@@ -609,13 +609,15 @@ async def reroute_sweep_planner(items: Sequence[Tuple[str, Optional[str]]], repe
                 phrase = " | ".join(task.search_queries)
                 try:
                     res = await asyncio.wait_for(
-                        retriever.retrieve(task.task_instruction, task.search_queries, domain=own),
+                        retriever.retrieve(task.task_instruction, task.search_queries, domain=own,
+                                           cross_domain_fallback=orch.domain_fallback),
                         timeout=per_query_timeout)
                     g = best_foreign_gap(res, own)
                     moved_ok = False
                     if g is not None:
                         moved = await asyncio.wait_for(
-                            retriever.retrieve(task.task_instruction, task.search_queries, domain=g[0]),
+                            retriever.retrieve(task.task_instruction, task.search_queries, domain=g[0],
+                                               cross_domain_fallback=orch.domain_fallback),
                             timeout=per_query_timeout)
                         moved_ok = any(TOOL_DOMAINS.get(x.name) == g[0] for x in moved.tools)
                 except Exception as exc:
