@@ -245,6 +245,7 @@ class AssistantOrchestrator:
         reroute_margin: Optional[float] = None,
         no_tool_recovery: str = "replan",
         domain_fallback: bool = False,
+        domain_min_score: bool = False,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -295,6 +296,15 @@ class AssistantOrchestrator:
         #          ölçümde (g) doğru seçilmiş mail işini İK'ya taşıdı; planlayıcı dev'de yanlış
         #          ajan seçmediği için bu yolun düzelttiği bir durum ölçülmedi.
         self.domain_fallback = domain_fallback
+        # domain_min_score: ajana bağlanacak araçlar kendi alanında aranırken retriever'ın
+        # min_score eşiği uygulansın mı?
+        #   False (varsayılan): alandaki en alakalı agent_top_k araç her zaman bağlanır; uygun
+        #          olmadıklarına ajan karar verir. Eşik, aday kalmayınca ajanı hiç çalıştırmadan
+        #          "uygun araç yok" sonucu üretiyordu (çok turlu ölçümde g).
+        #   True:  eski davranış.
+        # Ajanın kendi ek aramalarında (search_additional_tools) eşik her zaman uygulanır: "bu iş
+        # senin alanında değil" uyarısı ona dayanır.
+        self.domain_min_score = domain_min_score
         if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:
             raise ValueError(f"no_tool_recovery şunlardan biri olmalı: {NO_TOOL_RECOVERY_MODES}")
         self.no_tool_recovery = no_tool_recovery
@@ -592,6 +602,8 @@ Planlama Kuralları:
             return None, [], [f"Tanımsız ajan: {task.agent_id}"], set()
 
         strict = dict(cross_domain_fallback=self.domain_fallback)
+        if not self.domain_min_score:
+            strict["apply_min_score"] = False
         retrieval = await self.retriever.retrieve(
             task.task_instruction, task.search_queries, domain=agent.domain, **strict
         )

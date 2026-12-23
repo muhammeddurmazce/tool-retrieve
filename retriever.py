@@ -12,6 +12,8 @@ Akış (alt sorgu başına):
 4. (Opsiyonel) BM25 sonuçları dense sonuçlarla RRF ile birleştirilir.
 5. selection_mode="agent" (varsayılan): min_score'u geçen en iyi agent_top_k
    aday ajana verilir; seçimi veya no_suitable_tool ile reddi ajan yapar.
+   Orkestratör alan içi aramada eşiği kapatır (apply_min_score=False): ilk
+   agent_top_k aday skora bakılmadan döner.
    selection_mode="reranker": en iyi aday belirgin biçimde öndeyse LLM
    çağrılmadan kilitlenir; değilse LLM reranker tek araç seçer.
 6. Seçilen araçlar skora göre sıralanıp max_selected_tools ile kesilir.
@@ -473,15 +475,21 @@ class DomainToolRetriever:
             )
         return hits
 
-    def select_candidates(self, scored: List[ToolSearchHit]) -> List[ToolSearchHit]:
-        """Eşik ve margin uygular; hibrit modda RRF sırasına göre döndürür."""
+    def select_candidates(
+        self, scored: List[ToolSearchHit], apply_min_score: bool = True
+    ) -> List[ToolSearchHit]:
+        """
+        Eşik ve margin uygular; hibrit modda RRF sırasına göre döndürür.
+        apply_min_score=False yalnızca selection_mode="agent" için geçerlidir: skor ne olursa
+        olsun ilk agent_top_k aday döner.
+        """
         if not scored:
             return []
 
         if self.selection_mode == "agent":
             # Ajan seçeceği için margin uygulanmaz: min_score'u geçen ilk k aday.
             # (Recall@3 iki sette de %100 çıktı; margin doğru adayı kesebilirdi.)
-            eligible = [h for h in scored if h.score >= self.min_score]
+            eligible = [h for h in scored if not apply_min_score or h.score >= self.min_score]
             if self.use_hybrid:
                 eligible.sort(key=lambda h: h.fused, reverse=True)
             return eligible[: self.agent_top_k]
@@ -533,11 +541,15 @@ class DomainToolRetriever:
         sub_query: str,
         domain: Optional[str],
         cross_domain_fallback: bool = True,
+        apply_min_score: bool = True,
     ) -> QueryResolution:
         """
         Domain-öncelikli arama + global yedek. Domain'de hiç aday yoksa global sonuçlar döner.
         cross_domain_fallback=True ise domain'de aday olsa bile başka domain'in en iyi adayı
         cross_domain_margin kadar öndeyse de global sonuçlar döner; False ise domain adayları kalır.
+        apply_min_score=False: domain verildiyse alandaki ilk agent_top_k aday skora bakılmadan
+        döner (alanı planlayıcı seçti; uygunluğa ajan karar verir). Global aramada alanı seçen
+        kimse olmadığı için eşik hep uygulanır.
         """
         if not domain:
             hits = self.select_candidates(self.score_tools(query_vector, sub_query))
@@ -545,7 +557,8 @@ class DomainToolRetriever:
                                    global_top=hits[0] if hits else None)
 
         domain_hits = self.select_candidates(
-            self.score_tools(query_vector, sub_query, domain=domain)
+            self.score_tools(query_vector, sub_query, domain=domain),
+            **({} if apply_min_score else {"apply_min_score": False}),
         )
         global_hits = self.select_candidates(self.score_tools(query_vector, sub_query))
 
@@ -797,10 +810,11 @@ ALT SORGULAR VE ADAYLAR:
         search_queries: Optional[List[str]] = None,
         domain: Optional[str] = None,
         cross_domain_fallback: bool = True,
+        apply_min_score: bool = True,
     ) -> ToolRetrievalResult:
         """
         domain verilirse domain-öncelikli, verilmezse global arama yapar.
-        cross_domain_fallback: bkz. _search_one.
+        cross_domain_fallback, apply_min_score: bkz. _search_one.
         """
         queries = self._normalize_queries(task_instruction, search_queries)
         if not queries:
@@ -809,7 +823,7 @@ ALT SORGULAR VE ADAYLAR:
         query_vectors = await self._embed_queries(queries)
 
         resolutions = [
-            self._search_one(query_vectors[i], q, domain, cross_domain_fallback)
+            self._search_one(query_vectors[i], q, domain, cross_domain_fallback, apply_min_score)
             for i, q in enumerate(queries)
         ]
 
