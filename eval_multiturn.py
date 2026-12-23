@@ -61,6 +61,7 @@ def _future_span(days_ahead: int, length_days: int) -> Tuple[str, str]:
 
 
 _A_START, _A_END = _future_span(35, 4)
+_J_FIRST, _J_SECOND = _future_span(14, 2)
 
 CONVERSATIONS = [
     {
@@ -169,6 +170,16 @@ CONVERSATIONS = [
              "no_pending_after": {"mail_agent", "hr_agent"}},
         ],
         "totals": {"get_performance_review": 1, "send_email": 2, "get_cafeteria_menu": 1},
+    },
+    {
+        # Aynı işlem iki alt isteğe bölünürse iki ajan da iki günü birden yazar (4 kayıt).
+        "name": "j) Tek cümlede iki gün -> tam iki kayıt",
+        "turns": [
+            {"query": f"{_J_FIRST} ve {_J_SECOND} günlerinde evden çalışacağım, ikisini de sisteme gir.",
+             "run": {"request_remote_work"},
+             "arg_contains": [("request_remote_work", _J_FIRST), ("request_remote_work", _J_SECOND)]},
+        ],
+        "totals": {"request_remote_work": 2},
     },
 ]
 
