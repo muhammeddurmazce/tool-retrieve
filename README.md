@@ -49,7 +49,7 @@ python app.py                                       # http://127.0.0.1:8765
 python main.py                                      # ONAY_SOR=1 ile yazma işlemleri onay ister
 
 python eval_retrieval.py --set dev                  # araç araması (LLM çağrısı yok)
-python eval_retrieval.py --set heldout --compare-selection
+python eval_retrieval.py --set heldout2 --compare-selection --repeat 3   # hiç bakılmamış set
 python eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
 python eval_planner.py --set dev --repeat 3
 python eval_planner.py --set heldout --repeat 3
@@ -73,7 +73,7 @@ Her eval çalıştırması `eval_runs/` altında kendi klasörüne kaydedilir: `
 
 Hatalı öğelerde her LLM adımının (planlayıcı, ajan turları, yeniden atama, sentez) tam ve ham çıktısı terminale basılır. `--llm-output hepsi` bunu her öğede yapar, `kapali` hiç yapmaz; heldout içeren setlerde varsayılan `kapali`dır. Bütün çağrılar her durumda çalıştırma klasöründeki `llm_calls.jsonl` dosyasına yazılır, hatalı öğelerde prompt ile birlikte. `main.py` ve `app.py` için `LLM_TRACE=1` ortam değişkeni her çıktıyı geldiği anda terminale basar.
 
-**Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı).
+**Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı). `eval_retrieval.py`'de iki heldout var: `heldout` sonuçları görüldü, eski ölçümlerle karşılaştırma için durur; yeni ölçüm `heldout2` ile yapılır.
 
 ## Bilinen sınırlamalar
 
