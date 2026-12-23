@@ -458,7 +458,8 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
             if ti in task_to_exp:
                 continue
             try:
-                global_res = await orch.retriever.retrieve(t.task_instruction, t.search_queries, domain=None)
+                global_res = await orch.retriever.retrieve(
+                    t.task_instruction, orch.search_queries_for(t), domain=None)
                 global_names = [x.name for x in global_res.tools]
             except Exception:
                 global_names = []

@@ -80,6 +80,7 @@ class AgentTaskPlan(BaseModel):
         ),
     )
     search_queries: List[str] = Field(
+        default_factory=list,
         description=(
             "BU işlemin araç araması için 1-2 kısa (3-6 kelime) kurumsal ifade. Yalnızca aramayı "
             "güçlendirir; farklı işlemleri buraya yazma, onlar ayrı alt istektir."
@@ -132,6 +133,7 @@ class PlanningError(RuntimeError):
 
 
 USER_CONTEXT_MODES = ("mixed", "quote", "full", "none")
+SEARCH_SOURCES = ("both", "instruction", "planner")
 NO_TOOL_RECOVERY_MODES = ("replan", "global", "off")
 # Ajanın hiç gerçek araç çalıştırmadan "bu işi yapamam" dediği sonuç kodları.
 NO_TOOL_CODES = {"NO_TOOL_EXECUTED", "TOOL_NOT_AVAILABLE", "NO_SUITABLE_TOOL"}
@@ -246,6 +248,7 @@ class AssistantOrchestrator:
         no_tool_recovery: str = "replan",
         domain_fallback: bool = False,
         domain_min_score: bool = False,
+        search_source: str = "both",
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -305,6 +308,14 @@ class AssistantOrchestrator:
         # Ajanın kendi ek aramalarında (search_additional_tools) eşik her zaman uygulanır: "bu iş
         # senin alanında değil" uyarısı ona dayanır.
         self.domain_min_score = domain_min_score
+        # Araç aramasında kullanılan ifadeler:
+        #   "both":        (varsayılan) görev talimatı + planlayıcının search_queries ifadeleri.
+        #   "instruction": yalnızca görev talimatı; planlayıcıdan search_queries istenmez.
+        #   "planner":     yalnızca planlayıcının ifadeleri (eski davranış).
+        # Talimat işlemin kendisini adlandırır; ifadeler bazen işlemi değil içeriği anlatıyordu.
+        if search_source not in SEARCH_SOURCES:
+            raise ValueError(f"search_source şunlardan biri olmalı: {SEARCH_SOURCES}")
+        self.search_source = search_source
         if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:
             raise ValueError(f"no_tool_recovery şunlardan biri olmalı: {NO_TOOL_RECOVERY_MODES}")
         self.no_tool_recovery = no_tool_recovery
@@ -339,10 +350,7 @@ Planlama Kuralları:
    ve ölçülebilir biçimde yaz (ör. "destek kaydı 3 iş gününden uzun süredir açıksa"). Koşuldaki
    eşik ve değerler kullanıcının mesajından gelir; koşulun geçtiği kısmı şartlı işlemin
    `user_quotes`'una da kopyala. Koşulsuz işlemlerde `condition` boş kalır.
-4b. ARAMA İFADESİ (`search_queries`): O işlemin kendisini anlatan 1-2 kısa (3-6 kelimelik) kurumsal
-   ifade yaz; argo ve mecazı kurumsal dile çevir. Tarih, isim ve tutar koyma. Başka işlemleri buraya
-   yazma.
-5. OLUMSUZLARI ELE: Kullanıcının "yapma", "gerek yok", "kendim hallettim" dediği işleri plana ekleme.
+{self._search_rule()}5. OLUMSUZLARI ELE: Kullanıcının "yapma", "gerek yok", "kendim hallettim" dediği işleri plana ekleme.
 5b. YALNIZCA İSTENEN İŞLEMLER: Yalnızca kullanıcının istediği işlemleri ve bunları yapabilmek için
    gereken veri/koşul sorgularını planla (ör. "destek kaydımın durumunu Kerem'e mail at" -> kayıt
    durumu sorgusu + mail). Bir sorun bildirimi (ör. "mutfaktaki musluk damlatıyor") ilgili kaydı açma
@@ -407,6 +415,25 @@ Planlama Kuralları:
                         + str(exc)[:300] + "\nYalnızca geçerli JSON döndür."
                     )
         raise PlanningError(f"Plan oluşturulamadı: {last_exc}")
+
+    def _search_rule(self) -> str:
+        """Arama ifadesi kuralı; arama talimatla yapılıyorsa planlayıcıdan ifade istenmez."""
+        if self.search_source == "instruction":
+            return """4b. TALİMAT ARAÇ ARAMASINDA KULLANILIR: `task_instruction` işlemin kendisini adlandırsın (ne
+   yapılacak: gönder, sorgula, kaydet, sıfırla); argo ve mecazı kurumsal dile çevir.
+"""
+        return """4b. ARAMA İFADESİ (`search_queries`): O işlemin kendisini anlatan 1-2 kısa (3-6 kelimelik) kurumsal
+   ifade yaz; argo ve mecazı kurumsal dile çevir. Tarih, isim ve tutar koyma. Başka işlemleri buraya
+   yazma.
+"""
+
+    def search_queries_for(self, task: AgentTaskPlan) -> List[str]:
+        """Alt isteğin araç aramasında kullanılacak ifadeler (search_source)."""
+        if self.search_source == "planner":
+            return list(task.search_queries)
+        if self.search_source == "instruction":
+            return [task.task_instruction]
+        return [task.task_instruction, *task.search_queries]
 
     @staticmethod
     def _replan_rules(feedback: str) -> str:
@@ -496,6 +523,9 @@ Planlama Kuralları:
                  "condition": "e-postada en az bir PDF eki varsa", "context_refs": []},
             ],
         }
+        if self.search_source == "instruction":
+            for t in example["tasks"]:
+                del t["search_queries"]
         return (
             "\nÇIKTI BİÇİMİ: Yalnızca aşağıdaki yapıda TEK bir JSON nesnesi yaz; açıklama, "
             "markdown veya başka metin ekleme. agent_id yalnızca şunlardan biri olabilir: "
@@ -605,7 +635,7 @@ Planlama Kuralları:
         if not self.domain_min_score:
             strict["apply_min_score"] = False
         retrieval = await self.retriever.retrieve(
-            task.task_instruction, task.search_queries, domain=agent.domain, **strict
+            task.task_instruction, self.search_queries_for(task), domain=agent.domain, **strict
         )
         # Alan dışı skor yönlendirmesi: kendi alanında aday olsa bile başka alandaki en iyi
         # araç belirgin farkla öndeyse istek o alanın ajanına verilir.
@@ -615,7 +645,7 @@ Planlama Kuralları:
             target = self.agent_by_domain.get(target_domain)
             if target is not None and target is not agent:
                 moved = await self.retriever.retrieve(
-                    task.task_instruction, task.search_queries, domain=target_domain, **strict
+                    task.task_instruction, self.search_queries_for(task), domain=target_domain, **strict
                 )
                 if any(TOOL_DOMAINS.get(t.name) == target_domain for t in moved.tools):
                     msg = (
@@ -825,7 +855,7 @@ Planlama Kuralları:
             run_kwargs = dict(
                 task_id=task.task_id,
                 task_instruction=task.task_instruction,
-                search_queries=task.search_queries,
+                search_queries=self.search_queries_for(task),
                 retriever=self.retriever,
                 dependency_context=dependency_context,
                 approval_callback=self.approval_callback,
@@ -858,7 +888,7 @@ Planlama Kuralları:
         """Alan filtresi olmadan arar; en iyi araç başka alandaysa o ajanı döndürür."""
         try:
             retrieval = await self.retriever.retrieve(
-                task.task_instruction, task.search_queries, domain=None
+                task.task_instruction, self.search_queries_for(task), domain=None
             )
         except Exception as exc:
             logger.warning(f"[Asistan] {task.task_id} için global yeniden arama başarısız: {exc}")
