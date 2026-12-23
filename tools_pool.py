@@ -163,6 +163,7 @@ def get_promotion_history() -> str:
                       "Hibrit çalışma kuralları neler", "Fazla mesai yönetmeliğini göster"], read_only=True)
 def get_hr_policy_document(topic: str) -> str:
     """Belirtilen konu (izin, uzaktan çalışma, fazla mesai, kıyafet vb.) hakkında güncel İK yönetmeliği ve şirket politikası metnini getirir."""
+    return f"'{topic}' konulu güncel İK yönetmeliği (v4.2) özeti hazırlandı."
 
 # ==========================================
 # 2. MAİL (E-POSTA) DOMAIN — 20 ARAÇ

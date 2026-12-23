@@ -50,6 +50,32 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(getattr(default, key), getattr(named, key), key)
 
 
+class TodayTests(unittest.TestCase):
+    """Gün adı kodda hesaplanır; planlayıcı, yanıt sentezi ve sohbet yanıtı bugünü görür."""
+
+    def test_weekday_name(self):
+        from datetime import datetime
+        from specialized_agent import TIMEZONE, today_text
+        self.assertEqual(today_text(datetime(2026, 12, 23, 9, tzinfo=TIMEZONE)), "2026-12-23 Çarşamba")
+        self.assertEqual(today_text(datetime(2027, 1, 3, 9, tzinfo=TIMEZONE)), "2027-01-03 Pazar")
+
+    def test_prompts_carry_today(self):
+        from specialized_agent import today_text
+        today = today_text()
+        planner = _PromptLLM(*['{"needs_agents": false, "tasks": []}'] * 2)
+        orch = _orch(planner)
+        orch.synthesizer_llm = synth = _PromptLLM("yanıt", "selam")
+        asyncio.run(orch._plan_tasks("merhaba"))
+        res = AgentExecutionResult(task_id="t", agent_id="hr_agent", agent_title="İK", task_instruction="x.",
+                                   success=True, output="")
+        asyncio.run(orch._synthesize_final_response("x", [res]))
+        asyncio.run(orch.handle_message_detailed("selam", ConversationState()))
+        prompts = planner.prompts + synth.prompts
+        self.assertEqual(len(prompts), 4)
+        for prompt in prompts:
+            self.assertIn(f"Bugünün tarihi: {today}", prompt)
+
+
 class SearchSourceTests(unittest.TestCase):
     TASK = AgentTaskPlan(task_id="t", agent_id="mail_agent", task_instruction="Yeni bir e-posta gönder.",
                          search_queries=["değişiklik bildirimi"])

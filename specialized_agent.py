@@ -46,6 +46,15 @@ def now_local() -> datetime:
     return datetime.now(TIMEZONE)
 
 
+WEEKDAYS_TR = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+
+
+def today_text(now: Optional[datetime] = None) -> str:
+    """LLM'lere verilen bugün bilgisi: '2026-12-23 Çarşamba'. Gün adını model hesaplamasın."""
+    now = now or now_local()
+    return f"{now.date().isoformat()} {WEEKDAYS_TR[now.weekday()]}"
+
+
 # ---------------------------------------------------------------------------
 # Yazma işlemleri için insan onayı kancası.
 # (tool_name, tool_args) -> True: çalıştır, False: çalıştırma
@@ -462,7 +471,7 @@ iletir. Bu yüzden kullanıcıya düz metinle soru sorma veya açıklama yazma; 
 
 GEÇERLİ ZAMAN:
 - Saat dilimi: {TIMEZONE_NAME}
-- Tarih: {now.date().isoformat()}
+- Tarih: {today_text(now)}
 - Tarih ve saat: {now.isoformat()}
 
 UZMANLIK VE SINIRLAR:
@@ -508,7 +517,10 @@ ZORUNLU YÜRÜTME KURALLARI:
      değerleri vermediyse metni yer tutucularla uydurma, {NEEDS_INFO_TOOL_NAME} ile sor.
 9. "Bugün", "yarın", "bu ay" gibi göreli tarihleri {TIMEZONE_NAME} saat dilimine göre çöz ve
    araçlara ISO biçiminde gönder.
-10. Aynı aracı aynı argümanlarla tekrar çağırma.
+10. Aynı aracı aynı argümanlarla tekrar çağırma. GÖREV birden fazla kayıt veya gönderim
+    istiyorsa (ör. birkaç gün, birkaç alıcı) ve bunlar birbirinin sonucunu beklemiyorsa
+    hepsini AYNI yanıtta ayrı araç çağrıları olarak yap: başarılı bir yazma işleminden
+    sonra sana yeni bir yanıt hakkı verilmez, sonraya bıraktığın işlemler yapılmamış kalır.
 11. Yalnızca GÖREV'deki işlemi yap. Kullanıcının mesajındaki diğer işler başka adımlara
     verildi; onları yapma ve onlar için araç arama.{meta_rule}
 """.strip()
