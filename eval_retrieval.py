@@ -70,6 +70,7 @@ _S2_START, _S2_END = _iso_span(2, 4)
 # Senaryo 5 ve 18: pazartesiden 4. haftanın cumasına, 20 iş günü (bakiye 12 gün -> koşul sağlanmaz).
 _LONG_START, _LONG_END = _iso_span(3, 26)
 _REMOTE_DAY = _iso_span(11, 3)[1]   # bir çarşamba
+_H2_START, _H2_END = _iso_span(7, 5)   # heldout2: pazartesi-cuma
 
 
 LABELED: List[Tuple[str, Optional[str]]] = [
@@ -286,6 +287,89 @@ HELDOUT: List[Tuple[str, Optional[str]]] = [
     ("kısa bir doğum günü şiiri yaz", None),
 ]
 
+
+# HELDOUT2 (2026-12-23): ikinci heldout. HELDOUT'un ayrıntılı sonuçları görüldüğü için yazıldı;
+# HELDOUT eski ölçümlerle karşılaştırma için aynen durur. Aynı kurallar geçerlidir: bu setin
+# hatalarına bakarak prompt, araç metni veya örnek DEĞİŞTİRME.
+# Dağılım: 28 bilgisi tam, 20 bilgisi eksik (NEEDS_INFO_HELDOUT2), 16 kapsam dışı. Ağırlık maaş,
+# izin, mail ve toplantıda; ayrıca önceki setlerde hiç geçmeyen araçlar var.
+# Etiketler yalnızca araç imzalarına bakılarak yazıldı, model çıktısına bakılmadı.
+# "Şu kişiden gelen son maile yanıt ver" gibi kaydı arayarak bulmayı gerektiren sorgular
+# bilerek yok: sahte search_emails gönderen ve tarih döndürmediği için doğru davranış ölçülemez.
+HELDOUT2: List[Tuple[str, Optional[str]]] = [
+    # --- Bilgisi tam: maaş, izin, İK ---
+    ("eylül ayında elime geçen maaşı görmek istiyorum", "get_monthly_payroll"),
+    ("tatil için daha kaç günüm olduğuna bakar mısın", "get_leave_balance"),
+    (f"{_H2_START} ile {_H2_END} arasında yıllık izne ayrılacağım, talebimi gir", "create_leave_request"),
+    ("88214 numaralı izin talebimden vazgeçtim, iptal et", "cancel_leave_request"),
+    ("ekibimden ocakta kimler tatilde olacak", "get_team_leave_calendar"),
+    ("ekibimdeki Derya'nın 71530 numaralı izin talebine onay veriyorum", "approve_subordinate_leave"),
+    ("2024 yılında bana ne kadar prim ödendi", "get_bonus_history"),
+    ("dün akşam 3 saat fazladan çalıştım, mesai olarak gir", "request_overtime"),
+    ("şirketin kılık kıyafet kuralları neler", "get_hr_policy_document"),
+    (f"{_H2_START} günü evleniyorum, evlilik iznimi başlat", "request_marriage_leave"),
+    # --- Bilgisi tam: mail ---
+    ("burcu.tan@sirket.com adresine raporun son halinin hazır olduğunu yaz", "send_email"),
+    ("kaan.oz@sirket.com için bütçe hatırlatması hazırla ama gönderme, taslakta kalsın", "create_email_draft"),
+    (f"{_H2_START} ile {_H2_END} arasında yokum, maillerime otomatik yanıt çıksın", "set_out_of_office"),
+    ("lale.er@sirket.com adresine yarın sabah 9'da gidecek bir rapor hatırlatması ayarla", "schedule_email"),
+    ("posta kutumda Faturalar adında bir klasör oluştur", "create_mail_folder"),
+    ("reklam@kampanya.com adresinden bir daha mail almak istemiyorum, engelle", "block_email_sender"),
+    ("haber@bulten.com adresinden gelenler otomatik olarak Bülten klasörüne gitsin", "create_mail_filter_rule"),
+    ("içinde sözleşme geçen mailleri ara", "search_emails"),
+    # --- Bilgisi tam: toplantı ---
+    ("Zeugma odasını yarın 15:00 için ayır", "book_meeting_room"),
+    ("3307 numarayla tuttuğum toplantı odası artık gerekmiyor, iptal et", "cancel_meeting_room_booking"),
+    ("Zeugma odasındaki toplantıya 8 kişilik çay kahve gelsin", "request_meeting_catering"),
+    ("5521 numaralı toplantı davetini reddet", "respond_calendar_invite"),
+    # --- Bilgisi tam: diğer ---
+    ("dünkü iş yemeğine 640 lira harcadım, giderlerime işle", "submit_expense_report"),
+    ("kira ödemem için maaşımdan 15 bin lira avans istiyorum", "request_salary_advance"),
+    ("2290 numaralı masraf formumun parası yattı mı", "get_expense_reimbursement_status"),
+    ("pazarlama departmanının ikinci çeyrek bütçesi ne durumda", "get_department_budget_report"),
+    ("6048 no'lu IT talebim çözüldü mü", "get_it_ticket_status"),
+    ("şirketteki spor salonunu kullanmak için kaydımı aç", "register_office_gym"),
+    # --- Bilgisi eksik (NEEDS_INFO_HELDOUT2) ---
+    ("eşim doğum yapacak, babalık iznimi ayarla", "request_parental_leave"),
+    ("gelecek ay birkaç gün tatil yapacağım, sisteme gir", "create_leave_request"),
+    ("geçen hafta sonu şirkette çalıştım, mesaiye ekle", "request_overtime"),
+    ("planlarım değişti, aldığım izinden vazgeçiyorum", "cancel_leave_request"),
+    ("yeni eve taşındım, İK'daki bilgilerimi değiştir", "update_personal_contact_info"),
+    ("Emre Bey'e raporun hazır olduğunu yaz", "send_email"),
+    ("muhasebeye gidecek bir mail taslağı hazırla, eksik faturaları sorsun", "create_email_draft"),
+    ("tatile çıkıyorum, maillerime otomatik cevap gitsin", "set_out_of_office"),
+    ("yeni gelen arkadaşı projenin mail grubuna ekle", "manage_distribution_list"),
+    ("sürekli reklam gönderen firmanın maillerini engelle", "block_email_sender"),
+    ("yarın öğleden sonra için bir toplantı odası ayarla", "book_meeting_room"),
+    ("toplantımız olmayacak, tuttuğum odayı bırak", "cancel_meeting_room_booking"),
+    ("yarınki müşteri toplantısı için ikramlık hazırlat", "request_meeting_catering"),
+    ("konferans katılım ücretini cebimden ödedim, giderlerime kaydet", "submit_expense_report"),
+    ("ay başını bekleyemeyeceğim, maaşımın bir kısmını erken almak istiyorum", "request_salary_advance"),
+    ("yeni çalışacağımız firmayı tedarikçi olarak kaydet", "register_new_vendor"),
+    ("gönderdiğim masraf formu ne aşamada", "get_expense_reimbursement_status"),
+    ("kullanmadığım bir programı bilgisayarımdan sildir", "request_software_uninstall"),
+    ("eşyalarımı koymak için kilitli dolap istiyorum", "request_personal_locker"),
+    ("bitmek üzere olan fotokopi kağıdından sipariş ver", "order_office_supplies"),
+    # --- Kapsam dışı: kurumsal görünen ama karşılığı olan araç yok ---
+    ("istifamı işleme al", None),
+    ("kıdem tazminatımı hesapla", None),
+    ("işverene karşı dava dilekçesi yaz", None),
+    ("dünkü toplantının ses kaydını yazıya dök", None),
+    ("müşteriye kesilecek satış faturasını düzenle", None),
+    ("instagram hesabımızda çekiliş başlat", None),
+    ("depodaki stok sayımını yap", None),
+    ("işe alım için matematik sınavı hazırla", None),
+    ("fabrikanın elektrik tüketimini raporla", None),
+    ("iş arkadaşım hakkında disiplin soruşturması başlat", None),
+    ("ehliyetimin süresini uzat", None),
+    ("KVKK aydınlatma metni hazırla", None),
+    # --- Kapsam dışı: genel ---
+    ("hafta sonu için film öner", None),
+    ("salondaki bitkilerim neden soluyor", None),
+    ("21 ile 34'ün çarpımı kaç eder", None),
+    ("roma'da gezilecek yerler nereler", None),
+]
+
 # Bilgisi EKSİK doğru sorgular: beklenen aracın imzası, sorguda olmayan OLGUSAL bir
 # değer istiyor. Bu sorgularda doğru davranış aracı çağırmak değil, kullanıcıdan o
 # bilgiyi istemektir (ask_user_for_missing_info). Etiketler araç imzalarından
@@ -408,7 +492,30 @@ NEEDS_INFO_HELDOUT: Dict[str, str] = {
     "odamız buz gibi, ısıtmayı biraz açın": "floor",
 }
 
-NEEDS_INFO: Dict[str, str] = {**NEEDS_INFO_DEV, **NEEDS_INFO_HELDOUT}
+NEEDS_INFO_HELDOUT2: Dict[str, str] = {
+    "eşim doğum yapacak, babalık iznimi ayarla": "start_date",
+    "gelecek ay birkaç gün tatil yapacağım, sisteme gir": "start_date, end_date",
+    "geçen hafta sonu şirkette çalıştım, mesaiye ekle": "date, hours",
+    "planlarım değişti, aldığım izinden vazgeçiyorum": "request_id",
+    "yeni eve taşındım, İK'daki bilgilerimi değiştir": "phone, address",
+    "Emre Bey'e raporun hazır olduğunu yaz": "recipient (e-posta adresi)",
+    "muhasebeye gidecek bir mail taslağı hazırla, eksik faturaları sorsun": "recipient (e-posta adresi)",
+    "tatile çıkıyorum, maillerime otomatik cevap gitsin": "start_date, end_date",
+    "yeni gelen arkadaşı projenin mail grubuna ekle": "group_name, member_email",
+    "sürekli reklam gönderen firmanın maillerini engelle": "sender_email",
+    "yarın öğleden sonra için bir toplantı odası ayarla": "room_name, start_time",
+    "toplantımız olmayacak, tuttuğum odayı bırak": "booking_id",
+    "yarınki müşteri toplantısı için ikramlık hazırlat": "room_name, guest_count",
+    "konferans katılım ücretini cebimden ödedim, giderlerime kaydet": "amount",
+    "ay başını bekleyemeyeceğim, maaşımın bir kısmını erken almak istiyorum": "amount",
+    "yeni çalışacağımız firmayı tedarikçi olarak kaydet": "company_name, tax_id",
+    "gönderdiğim masraf formu ne aşamada": "claim_id",
+    "kullanmadığım bir programı bilgisayarımdan sildir": "software_name",
+    "eşyalarımı koymak için kilitli dolap istiyorum": "floor",
+    "bitmek üzere olan fotokopi kağıdından sipariş ver": "quantity",
+}
+
+NEEDS_INFO: Dict[str, str] = {**NEEDS_INFO_DEV, **NEEDS_INFO_HELDOUT, **NEEDS_INFO_HELDOUT2}
 
 # Alternatif kabul edilen araçlar. Bir sorgunun birincil etiketi (LABELED / HELDOUT'taki
 # araç) dışında doğru sayılan araçlar. Kural (karar: 2026-12-21):
@@ -466,7 +573,7 @@ def accepted_options(q: str, expected: Optional[str]) -> List[Tuple[str, str]]:
 def accepted_tools(q: str, expected: Optional[str]) -> List[str]:
     return [t for t, _ in accepted_options(q, expected)]
 
-DATASETS = {"dev": LABELED, "heldout": HELDOUT}
+DATASETS = {"dev": LABELED, "heldout": HELDOUT, "heldout2": HELDOUT2}
 
 
 # Dev'deki "arama ifadesi" biçimli doğru sorgular: kullanıcı cümlesi değil, işlemin veya
@@ -665,7 +772,8 @@ async def reroute_sweep_planner(items: Sequence[Tuple[str, Optional[str]]], repe
 def _check_needs_info_labels() -> List[str]:
     """NEEDS_INFO anahtarları ilgili setteki doğru sorgulardan biri olmalı."""
     problems: List[str] = []
-    for name, labels, data in (("dev", NEEDS_INFO_DEV, LABELED), ("heldout", NEEDS_INFO_HELDOUT, HELDOUT)):
+    for name, labels, data in (("dev", NEEDS_INFO_DEV, LABELED), ("heldout", NEEDS_INFO_HELDOUT, HELDOUT),
+                               ("heldout2", NEEDS_INFO_HELDOUT2, HELDOUT2)):
         positives = {q for q, t in data if t}
         for q in labels:
             if q not in positives:
@@ -1981,8 +2089,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Tek reranker çağrısı için saniye (varsayılan 15)")
     parser.add_argument("--query-timeout", type=float, default=180.0,
                         help="Tek sorgunun tamamı için saniye (varsayılan 180)")
-    parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev",
-                        help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (hiç bakılmamış), all")
+    parser.add_argument("--set", choices=["dev", "heldout", "heldout2", "all"], default="dev",
+                        help="Retrieval eval seti: dev (ayarlamada kullanılan), heldout (ilk ölçümde görüldü), "
+                             "heldout2 (hiç bakılmamış), all")
     parser.add_argument("--reroute-sweep", action="store_true",
                         help="Yalnızca --set dev: alan dışı skor yönlendirmesi için eşik taraması")
     parser.add_argument("--sweep-phrases", choices=["query", "planner"], default="query",
@@ -2024,7 +2133,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         logging.getLogger().setLevel(logging.INFO)
 
     global _ACTIVE, _SUBSET_SELECTED
-    _ACTIVE = LABELED + HELDOUT if args.set == "all" else DATASETS[args.set]
+    _ACTIVE = LABELED + HELDOUT + HELDOUT2 if args.set == "all" else DATASETS[args.set]
     if args.queries:
         chosen = select_items(_ACTIVE, args.queries, key=lambda x: x[0])
         if not chosen:
@@ -2037,7 +2146,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         _SUBSET_SELECTED = True
     user_context = "none" if args.no_user_message else args.user_context
 
-    unknown = {t for _, t in LABELED + HELDOUT if t and t not in ALL_TOOLS}
+    unknown = {t for _, t in LABELED + HELDOUT + HELDOUT2 if t and t not in ALL_TOOLS}
     if unknown:
         print(f"Etiket setinde bilinmeyen araçlar: {unknown}")
         return 2
