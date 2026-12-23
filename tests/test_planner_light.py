@@ -214,5 +214,65 @@ class PendingLedgerTests(unittest.TestCase):
             AgentTaskPlan(task_id="t", user_quotes=["x"])
 
 
+class ReassignTests(unittest.TestCase):
+    """no_tool_recovery="reassign": yalnızca ajan seçimi yenilenir."""
+
+    def _result(self, tid, agent, code=None):
+        return AgentExecutionResult(
+            task_id=tid, agent_id=agent, agent_title=agent, task_instruction=tid, success=code is None,
+            output="", error_code=code, abstentions=["araç yok"] if code == "NO_SUITABLE_TOOL" else [],
+            execution_records=[] if code else [ToolExecutionRecord(tool_name="x", status="ok", output=f"{tid} verisi")])
+
+    def _go(self, plan_tasks, results, *replies):
+        llm = _PromptLLM(*replies)
+        orch, ran = _orch(llm, planner_retries=1), []
+        test = self
+
+        class Agent:
+            def __init__(self, agent_id):
+                self.agent_id = self.domain = self.title = agent_id
+
+            async def run(self, **k):
+                ran.append((k["task_id"], self.agent_id, k["dependency_context"]))
+                return test._result(k["task_id"], self.agent_id)
+
+        async def route(task):
+            return Agent(task.agent_id), [], [], set()
+
+        orch._route_and_retrieve = route
+        out = asyncio.run(orch._reassign_no_tool(
+            AssistantPlan(needs_agents=True, tasks=plan_tasks), results, "mesaj", "", None))
+        return (*out, ran, llm)
+
+    def test_mixed_choices_keep_first_plan(self):
+        plan = [_new("t1", "hr_agent", "oku"), _new("t2", "hr_agent", "yap", ["t1"]),
+                _new("t3", "mail_agent", "bildir", ["t2"]), _new("t4", "hr_agent", "olmayan iş")]
+        results = [self._result("t1", "hr_agent"), self._result("t2", "hr_agent", "NO_SUITABLE_TOOL"),
+                   self._result("t3", "mail_agent", "DEPENDENCY_FAILED"),
+                   self._result("t4", "hr_agent", "NO_SUITABLE_TOOL")]
+        new_plan, new, replans, ran, llm = self._go(plan, results, 'İşte: {"t2": "finance_agent", "t4": null}')
+        self.assertEqual([r[:2] for r in ran], [("t2", "finance_agent"), ("t3", "mail_agent")])  # t1 tekrar yok
+        self.assertIn("t1 verisi", ran[0][2])
+        self.assertEqual([r.success for r in new], [True, True, True, False])
+        self.assertEqual(replans, ["t2: hr_agent -> finance_agent",
+                                   "t4: hr_agent -> - (öneri yok: rehberde uygun ajan yok)"])
+        self.assertEqual(new_plan.tasks[1].user_quotes, ["yap"])
+        self.assertNotIn("bildir", llm.prompts[0].split("Yapılamayan işler:")[1])
+
+    def test_reasons_when_nothing_is_moved(self):
+        plan, results = [_new("t1", "hr_agent", "yap")], [self._result("t1", "hr_agent", "NO_SUITABLE_TOOL")]
+        for replies, reason in ((['{"t1": "hr_agent"}'], "yeniden önerildi"),
+                                (['{"t1": "legal_agent"}'], "bilinmeyen ajan"),
+                                (["bilmiyorum", "{}"], "seçim çağrısı başarısız")):
+            _plan, new, replans, ran, _llm = self._go(plan, results, *replies)
+            self.assertEqual((new, ran), (results, []))
+            self.assertIn(reason, replans[0])
+
+    def test_no_failure_no_call(self):
+        _plan, _new_results, replans, _ran, llm = self._go(
+            [_new("t1", "hr_agent", "yap")], [self._result("t1", "hr_agent")])
+        self.assertEqual((replans, llm.prompts), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()
