@@ -8,6 +8,7 @@
 2. **Plan doğrulama** (kod): şema, tekrarlı id, geçersiz ve döngüsel bağımlılık kontrol edilir.
 3. **Her alt istek** (bağımsızlar paralel, bağımlılar sırayla):
    - Araç araması ajanın kendi alanında yapılır, en iyi 4 aday ajana bağlanır (`retriever.DEFAULT_AGENT_TOP_K`).
+   - Alan dışı skor yönlendirmesi (`reroute_margin`) varsayılan olarak kapalıdır: dev'de planlayıcı hiç yanlış ajan seçmedi, yönlendirme ise doğru seçimleri bozdu. Açmak için eşik verin ve önce `--reroute-sweep` ile ölçün. Ajan hiç araç çalıştırmadan "uygun araç yok" derse yapılan tek seferlik global ikinci deneme açık kalır.
    - Ajan aracı çağırır, eksik bilgiyi sorar, uygun araç olmadığını söyler veya koşulun sağlanmadığını bildirir.
 4. **Sentez** (1 LLM çağrısı): sonuçlar tek bir Türkçe yanıtta birleştirilir. Değerler yalnızca ham araç çıktılarından alınır.
 5. **Sohbet durumu**: yapılan ve bilgi bekleyen işlemler bir sonraki tura bağlam olarak verilir. Önceki turlardan ajana iki ayrı kanal gider:
