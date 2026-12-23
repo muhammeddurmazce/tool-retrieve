@@ -517,7 +517,10 @@ ZORUNLU YÜRÜTME KURALLARI:
      değerleri vermediyse metni yer tutucularla uydurma, {NEEDS_INFO_TOOL_NAME} ile sor.
 9. "Bugün", "yarın", "bu ay" gibi göreli tarihleri {TIMEZONE_NAME} saat dilimine göre çöz ve
    araçlara ISO biçiminde gönder.
-10. Aynı aracı aynı argümanlarla tekrar çağırma.
+10. Aynı aracı aynı argümanlarla tekrar çağırma. GÖREV birden fazla kayıt veya gönderim
+    istiyorsa (ör. birkaç gün, birkaç alıcı) ve bunlar birbirinin sonucunu beklemiyorsa
+    hepsini AYNI yanıtta ayrı araç çağrıları olarak yap: başarılı bir yazma işleminden
+    sonra sana yeni bir yanıt hakkı verilmez, sonraya bıraktığın işlemler yapılmamış kalır.
 11. Yalnızca GÖREV'deki işlemi yap. Kullanıcının mesajındaki diğer işler başka adımlara
     verildi; onları yapma ve onlar için araç arama.{meta_rule}
 """.strip()
