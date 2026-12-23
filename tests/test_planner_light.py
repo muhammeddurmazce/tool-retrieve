@@ -201,6 +201,23 @@ class PendingLedgerTests(unittest.TestCase):
         self.assertEqual([r["task_instruction"] for r in chat.ran], ["masa ayır."])
         self.assertEqual(chat.open, ["B1", "B2"])
 
+    def test_cancelled_ref_on_other_agents_task_is_new_task(self):
+        """'Vazgeçtim, onun yerine ...': planlayıcı yeni işe vazgeçilen kimliği de yazdı."""
+        chat = self._two_open()
+        chat.say("dolabı boş ver, onun yerine primlerimi listele",
+                 _new("task_1", "hr_agent", "primlerimi listele", pending_ref="B1"), cancel=["B1"])
+        self.assertEqual([r["task_instruction"] for r in chat.ran], ["primlerimi listele."])
+        self.assertNotIn(DOLAP, chat.ran[0]["user_quotes"])       # eski işin sözleri karışmaz
+        self.assertEqual(chat.open, ["B2"])
+
+    def test_cancelled_ref_on_same_agent_or_bare_answer_runs_nothing(self):
+        for task in (_new("task_1", "office_agent", "masa ayır", pending_ref="B1"),
+                     _answer("B1", "dolabı boş ver")):
+            chat = self._two_open()
+            chat.say("dolabı boş ver", task, cancel=["B1"])
+            self.assertEqual(chat.ran, [])
+            self.assertEqual(chat.open, ["B2"])
+
     def test_same_ref_runs_once(self):
         chat = self._two_open()
         chat.say("üçüncü kat, köşede", _answer("B1", "üçüncü kat"), _answer("B1", "köşede", tid="task_2"))

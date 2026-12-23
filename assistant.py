@@ -793,6 +793,8 @@ Planlama Kuralları:
           geçerlidir: istenmeyen bir yazma, eksik bir yazmadan kötüdür).
         - pending_ref: ajan, talimat, koşul, önceki alıntılar ve yapılmış işlerin kimlikleri eklenir.
           Bir kimlik en fazla bir kez çalışır; ikinci alt isteğin sözleri ilkine eklenir.
+        - Vazgeçilen kimliği taşıyan ama başka ajana ait, kendi talimatı olan alt istek
+          ("vazgeçtim, onun yerine ...") yeni işlemdir; vazgeçilen işlem yine kapanır.
         - Planlayıcı kimliği yanlış alana (context_refs) yazdıysa pending_ref sayılır (_misplaced_ref).
         - Cevaplanan işlemi bekleyenler ve cevaplanan işlemin beklediği açık işlemler plana
           bağımlılıklarıyla eklenir.
@@ -813,6 +815,10 @@ Planlama Kuralları:
                    or self._copied_pending(t, open_by_ref, user_query))
             t = t.model_copy(update={
                 "context_refs": [r for r in t.context_refs if _ref_key(r) not in open_by_ref]})
+            if (ref in cancelled and ref in open_by_ref and t.task_instruction.strip()
+                    and t.agent_id not in ("", open_by_ref[ref].agent_id)):
+                logger.info(f"[Asistan] {t.task_id}: vazgeçilen {ref} yerine istenen yeni işlem sayıldı.")
+                ref = ""
             if ref in cancelled:
                 logger.info(f"[Asistan] {t.task_id}: {ref} için vazgeçildi, çalıştırılmayacak.")
                 continue
