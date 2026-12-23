@@ -51,7 +51,8 @@ class _Retriever:
         self.target_has_tool = target_has_tool
         self.calls = []
 
-    async def retrieve(self, instruction, queries=None, domain=None, cross_domain_fallback=True):
+    async def retrieve(self, instruction, queries=None, domain=None, cross_domain_fallback=True,
+                       apply_min_score=True):
         self.calls.append(domain)
         if domain == "hr":
             own, foreign = _hit(OWN_TOOL, self.own_score), _hit(FOREIGN_TOOL, self.foreign_score)

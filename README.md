@@ -30,6 +30,8 @@
 | `main.py` | Konsoldan 4 örnek senaryo |
 | `eval_retrieval.py` | Araç araması, seçim akışı karşılaştırması ve 20 uçtan uca senaryo |
 | `eval_planner.py` | Planlayıcı test seti |
+| `llm_trace.py` | LLM çağrılarının tam çıktısını kaydeder ve gösterir |
+| `run_log.py` | Eval çalıştırmalarını `eval_runs/` altına kaydeder |
 | `check_leakage.py` | Ölçüm sızıntısı kontrolü: prompt ve araç örnekleri eval metinleriyle örtüşüyor mu |
 
 ## Kurulum
@@ -52,7 +54,7 @@ python eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
 python eval_planner.py --set dev --repeat 3
 python eval_planner.py --set heldout --repeat 3
 python eval_multiturn.py --repeat 3                 # çok turlu konuşmalar (--only a,g / --verbose)
-python eval_replan.py --repeat 3                    # yanlış ajan enjeksiyonu: replan / global / off
+python eval_replan.py --repeat 3                    # yanlış ajan enjeksiyonu (--modes reassign,replan,global,off)
 python eval_replan.py --clean --repeat 3            # enjeksiyonsuz: döngü normal akışı bozuyor mu
 
 python check_leakage.py                             # prompt/araç örnekleri ile eval metinleri örtüşmemeli (çıkış 0)
@@ -64,6 +66,12 @@ python eval_retrieval.py --scenarios --user-context none            # ajan yaln�
 ```
 
 `--compare-selection` varsayılan olarak alanı planlayıcıdan alır (gerçek akış). `--domain-source label` alanı etiketten alır; bu, planlayıcının hep doğru alanı seçtiği varsayımıyla ölçülen üst sınırdır.
+
+`--profile eski|yeni|yalin` (dört eval betiğinde de var) planlayıcının yükü azaltılmadan önceki ve sonraki davranışı karşılaştırır. `yeni` varsayılandır. `yalin` ayrıca planlayıcıdan arama ifadesi istemez. Ayarlar `assistant.PROFILES` içindedir.
+
+Her eval çalıştırması `eval_runs/` altında kendi klasörüne kaydedilir: `output.txt` (ekran çıktısının tamamı) ve `meta.json` (komut, commit, profil, süre, özet sayılar, öğe başına sonuç). `eval_runs/INDEX.md` tüm çalıştırmaları listeler. Sunucu adresleri maskelenir. `EVAL_RUNS_DIR` klasörü değiştirir, `EVAL_RUNS_DIR=off` kaydı kapatır.
+
+Hatalı öğelerde her LLM adımının (planlayıcı, ajan turları, yeniden atama, sentez) tam ve ham çıktısı terminale basılır. `--llm-output hepsi` bunu her öğede yapar, `kapali` hiç yapmaz; heldout içeren setlerde varsayılan `kapali`dır. Bütün çağrılar her durumda çalıştırma klasöründeki `llm_calls.jsonl` dosyasına yazılır, hatalı öğelerde prompt ile birlikte. `main.py` ve `app.py` için `LLM_TRACE=1` ortam değişkeni her çıktıyı geldiği anda terminale basar.
 
 **Dev** seti ayar yaparken incelenir. **Heldout** seti yalnızca ölçüm içindir: heldout'taki hatalara bakarak araç metni veya prompt değiştirilmemelidir. Prompt veya araç örneği değiştirdikten sonra `check_leakage.py` çalıştırılmalıdır. Heldout görülmüş hale gelirse dev'e taşınır ve yeni heldout yazılır (2026-12-20'de böyle yapıldı).
 

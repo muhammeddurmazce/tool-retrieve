@@ -70,6 +70,35 @@ class SearchOneTest(unittest.TestCase):
         self.assertEqual([h.tool_name for h in res.hits], [HR_TOOL])
 
 
+class MinScoreTest(unittest.TestCase):
+    """Alan verilince eşik uygulanmayabilir; kesme (agent_top_k) ve global eşik korunur."""
+
+    def _retriever(self, mode="agent"):
+        r = object.__new__(DomainToolRetriever)
+        r.selection_mode, r.min_score, r.agent_top_k = mode, 0.55, 4
+        r.use_hybrid, r.score_margin, r.k_per_subquery, r.cross_domain_margin = False, 0.10, 5, 0.10
+        mail = [_hit(n, 0.50 - i / 100) for i, n in enumerate(
+            [n for n, d in TOOL_DOMAINS.items() if d == "mail"][:6])]
+        r.score_tools = lambda _v, _q, domain=None: mail if domain else [_hit(HR_TOOL, 0.75)] + mail
+        return r
+
+    def test_esik_kapaliyken_ilk_dort_aday(self):
+        res = self._retriever()._search_one(None, "q", "mail", False, apply_min_score=False)
+        self.assertEqual(len(res.hits), 4)
+        self.assertEqual({h.domain for h in res.hits}, {"mail"})
+        self.assertFalse(res.used_global_fallback)
+
+    def test_esik_acikken_eski_davranis(self):
+        res = self._retriever()._search_one(None, "q", "mail", False)
+        self.assertEqual([h.tool_name for h in res.hits], [HR_TOOL])
+
+    def test_global_aramada_ve_reranker_modunda_esik_kalir(self):
+        res = self._retriever()._search_one(None, "q", None, False, apply_min_score=False)
+        self.assertEqual([h.tool_name for h in res.hits], [HR_TOOL])
+        res = self._retriever("reranker")._search_one(None, "q", "mail", False, apply_min_score=False)
+        self.assertEqual([h.tool_name for h in res.hits], [HR_TOOL])
+
+
 class _Agent:
     def __init__(self, agent_id: str, domain: str):
         self.agent_id, self.domain, self.title = agent_id, domain, agent_id
@@ -81,7 +110,8 @@ class _Retriever:
     def __init__(self):
         self.calls = []
 
-    async def retrieve(self, instruction, queries=None, domain=None, cross_domain_fallback=True):
+    async def retrieve(self, instruction, queries=None, domain=None, cross_domain_fallback=True,
+                       apply_min_score=True):
         self.calls.append((domain, cross_domain_fallback))
         if domain == "hr":
             return ToolRetrievalResult(tools=[ALL_TOOLS[HR_TOOL]], hits=[_hit(HR_TOOL, 0.75)],

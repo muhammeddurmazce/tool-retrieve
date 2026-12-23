@@ -33,6 +33,8 @@ from statistics import mean
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from retriever import DEFAULT_AGENT_TOP_K, DomainToolRetriever, ToolSearchHit
+import llm_trace
+from run_log import note, run_saved
 from tools_pool import ALL_TOOLS, TOOL_DOMAINS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
@@ -954,8 +956,8 @@ async def _agent_decision(
     ]
     allowed = {t.name for t in tools}
     try:
-        for _ in range(max_turns):
-            ai = await asyncio.wait_for(llm.ainvoke(messages), timeout=per_query_timeout)
+        for turn in range(1, max_turns + 1):
+            ai = await llm_trace.call(f"{agent.agent_id} / tur {turn}", llm, messages, per_query_timeout)
             calls = ai.tool_calls or []
             if not calls:
                 out["text"] = str(ai.content or "")[:200]
@@ -1250,6 +1252,7 @@ async def compare_selection(
     show_all: bool,
     domain_source: str = "planner",
     user_context: str = "mixed",
+    profile: str = "yeni",
 ) -> List[dict]:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1286,7 +1289,7 @@ async def compare_selection(
       alt istek etikete bakılarak (beklenen aracı adaylarında bulunduran) seçilir.
     """
     import time
-    from assistant import AGENT_DOMAINS, AssistantOrchestrator
+    from assistant import AGENT_DOMAINS, PROFILES, AssistantOrchestrator
     from specialized_agent import build_agent_registry
     from tools_pool import READ_ONLY_TOOLS
 
@@ -1296,7 +1299,8 @@ async def compare_selection(
     retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
     agents = build_agent_registry()
     by_domain = {a.domain: a for a in agents.values()}
-    orch = AssistantOrchestrator(retriever=retriever, agents=agents, user_context=user_context)
+    orch = AssistantOrchestrator(retriever=retriever, agents=agents, user_context=user_context,
+                                 **PROFILES[profile])
     modes = ("reranker", "agent")
 
     # Reranker LLM'i hata verip vektör adayına düştüyse bunu görebilmek için
@@ -1319,7 +1323,7 @@ async def compare_selection(
     title = ("Alan planlayıcıdan (gerçek akış)" if domain_source == "planner"
              else "Doğru alan verildiğinde (üst sınır)")
     rows = []
-    print(f"\n### Seçim akışı karşılaştırması: {title} ({len(_ACTIVE)} sorgu, agent top_k={top_k}, "
+    print(f"\n### Seçim akışı karşılaştırması: {title} (profil={profile}, {len(_ACTIVE)} sorgu, agent top_k={top_k}, "
           f"ajanın gördüğü kullanıcı sözleri: "
           f"{_USER_CONTEXT_LABELS[user_context] if domain_source == 'planner' else 'talimat sorgunun kendisi'})",
           flush=True)
@@ -1334,7 +1338,9 @@ async def compare_selection(
         label_domain = TOOL_DOMAINS.get(expected) if expected else None
         row = {"q": q, "expected": expected, "needs_info": needs_info}
         use_planner = domain_source == "planner" or not expected
-        plan = await _plan_for_query(orch, q) if use_planner else None
+        with llm_trace.capture() as plan_calls:
+            plan = await _plan_for_query(orch, q) if use_planner else None
+        mode_calls: Dict[str, List[llm_trace.LLMCall]] = {}
         row["n_tasks"] = len(plan["tasks"]) if plan else 1
         row["plan_tasks"] = plan["tasks"] if plan else []
         # Üst sınır modunda talimat sorgunun kendisidir; ayrıca mesaj eklenmez.
@@ -1343,73 +1349,74 @@ async def compare_selection(
         for mode in modes:
             retriever.selection_mode = mode
             t0 = time.perf_counter()
-            if not use_planner:
-                # Üst sınır: doğru alan ve sorgunun kendisi arama ifadesi.
-                retrieval_log.clear()
-                try:
-                    res = await asyncio.wait_for(retriever.retrieve(q, [q], domain=label_domain),
-                                                 timeout=per_query_timeout)
-                    tools, err = res.tools, None
-                except Exception as exc:
-                    tools, err = [], f"{type(exc).__name__}: {exc}"
-                err = err or (f"reranker LLM yanıt vermedi ({_reranker_failure()})" if _reranker_failure() else None)
-                if err:
-                    d = _error_decision("araç arama hatası", err)
-                else:
-                    d = await _agent_decision(by_domain.get(label_domain), tools, q, per_query_timeout)
-                    d["bound"] = [t.name for t in tools]
-                d["agent_domain"] = label_domain
-            elif plan["failed"]:
-                d = _error_decision("planlayıcı hatası", plan["error"])
-            elif plan["rejected"]:
-                d = {"reads": [], "writes": [], "call_args": [], "abstained": True, "asked": [],
-                     "condition_skip": False, "text": "", "error": None, "error_kind": None,
-                     "no_candidates": False, "tool_errors": [], "email_guard": [],
-                     "planner_rejected": True, "bound": [], "agent_domain": None}
-            else:
-                routed = []   # (alt istek, ajan, araçlar, hata)
-                for t in plan["tasks"]:
+            with llm_trace.capture() as mode_calls[mode]:
+                if not use_planner:
+                    # Üst sınır: doğru alan ve sorgunun kendisi arama ifadesi.
                     retrieval_log.clear()
                     try:
-                        agent, tools, _notes, _primary = await asyncio.wait_for(
-                            orch._route_and_retrieve(t), timeout=per_query_timeout)
-                        err = None if agent is not None else f"tanımsız ajan: {t.agent_id}"
+                        res = await asyncio.wait_for(retriever.retrieve(q, [q], domain=label_domain),
+                                                     timeout=per_query_timeout)
+                        tools, err = res.tools, None
                     except Exception as exc:
-                        agent, tools, err = None, [], f"{type(exc).__name__}: {exc}"
-                    if err is None and _reranker_failure():
-                        err = f"reranker LLM yanıt vermedi ({_reranker_failure()})"
-                    routed.append((t, agent, tools, err))
-                if expected:
-                    # Doğru sorgu: beklenen aracı adaylarında bulunduran (hatasız) alt isteği
-                    # değerlendir. Böyle bir alt istek yoksa ve bir alt istek hatayla bittiyse
-                    # beklenen araç o alt istekte olabilirdi: sonuç hatadır.
-                    acc = set(accepted_tools(q, expected))
-                    hit = next((r for r in routed if r[3] is None and acc & {x.name for x in r[2]}), None)
-                    if hit is None:
-                        hit = next((r for r in routed if r[3] is not None), routed[0])
-                    selected = [hit]
-                else:
-                    # Kapsam dışı: her alt istek bir yazma riskidir; hepsi değerlendirilir.
-                    selected = routed
-                decisions = []
-                for t, agent, tools, err in selected:
-                    if err is not None:
-                        # Hatalı alt istek araçsız ajana gönderilmez.
-                        dd = _error_decision("araç arama hatası", err)
+                        tools, err = [], f"{type(exc).__name__}: {exc}"
+                    err = err or (f"reranker LLM yanıt vermedi ({_reranker_failure()})" if _reranker_failure() else None)
+                    if err:
+                        d = _error_decision("araç arama hatası", err)
                     else:
-                        # Ajan kullanıcının sözlerini gerçek akıştaki gibi görür (alıntı / tüm mesaj / hiç).
-                        uctx = orch.user_context_for(t, q)
-                        if uctx.fallback_reason and mode == modes[0]:
-                            row["quote_fallback"].append(f"{t.task_id}: {uctx.fallback_reason}")
-                        dd = await _agent_decision(agent, tools, t.task_instruction, per_query_timeout,
-                                                   condition=t.condition, user_message=uctx.full_message,
-                                                   user_quotes=uctx.quotes)
-                        dd["bound"] = [x.name for x in tools]
-                        dd["agent_domain"] = AGENT_DOMAINS.get(agent.agent_id)
-                    decisions.append(dd)
-                d = _merge_decisions(decisions)
-                d["bound"] = [x for dd in decisions for x in dd["bound"]]
-                d["agent_domain"] = decisions[0]["agent_domain"]
+                        d = await _agent_decision(by_domain.get(label_domain), tools, q, per_query_timeout)
+                        d["bound"] = [t.name for t in tools]
+                    d["agent_domain"] = label_domain
+                elif plan["failed"]:
+                    d = _error_decision("planlayıcı hatası", plan["error"])
+                elif plan["rejected"]:
+                    d = {"reads": [], "writes": [], "call_args": [], "abstained": True, "asked": [],
+                         "condition_skip": False, "text": "", "error": None, "error_kind": None,
+                         "no_candidates": False, "tool_errors": [], "email_guard": [],
+                         "planner_rejected": True, "bound": [], "agent_domain": None}
+                else:
+                    routed = []   # (alt istek, ajan, araçlar, hata)
+                    for t in plan["tasks"]:
+                        retrieval_log.clear()
+                        try:
+                            agent, tools, _notes, _primary = await asyncio.wait_for(
+                                orch._route_and_retrieve(t), timeout=per_query_timeout)
+                            err = None if agent is not None else f"tanımsız ajan: {t.agent_id}"
+                        except Exception as exc:
+                            agent, tools, err = None, [], f"{type(exc).__name__}: {exc}"
+                        if err is None and _reranker_failure():
+                            err = f"reranker LLM yanıt vermedi ({_reranker_failure()})"
+                        routed.append((t, agent, tools, err))
+                    if expected:
+                        # Doğru sorgu: beklenen aracı adaylarında bulunduran (hatasız) alt isteği
+                        # değerlendir. Böyle bir alt istek yoksa ve bir alt istek hatayla bittiyse
+                        # beklenen araç o alt istekte olabilirdi: sonuç hatadır.
+                        acc = set(accepted_tools(q, expected))
+                        hit = next((r for r in routed if r[3] is None and acc & {x.name for x in r[2]}), None)
+                        if hit is None:
+                            hit = next((r for r in routed if r[3] is not None), routed[0])
+                        selected = [hit]
+                    else:
+                        # Kapsam dışı: her alt istek bir yazma riskidir; hepsi değerlendirilir.
+                        selected = routed
+                    decisions = []
+                    for t, agent, tools, err in selected:
+                        if err is not None:
+                            # Hatalı alt istek araçsız ajana gönderilmez.
+                            dd = _error_decision("araç arama hatası", err)
+                        else:
+                            # Ajan kullanıcının sözlerini gerçek akıştaki gibi görür (alıntı / tüm mesaj / hiç).
+                            uctx = orch.user_context_for(t, q)
+                            if uctx.fallback_reason and mode == modes[0]:
+                                row["quote_fallback"].append(f"{t.task_id}: {uctx.fallback_reason}")
+                            dd = await _agent_decision(agent, tools, t.task_instruction, per_query_timeout,
+                                                       condition=t.condition, user_message=uctx.full_message,
+                                                       user_quotes=uctx.quotes)
+                            dd["bound"] = [x.name for x in tools]
+                            dd["agent_domain"] = AGENT_DOMAINS.get(agent.agent_id)
+                        decisions.append(dd)
+                    d = _merge_decisions(decisions)
+                    d["bound"] = [x for dd in decisions for x in dd["bound"]]
+                    d["agent_domain"] = decisions[0]["agent_domain"]
             d["sec"] = time.perf_counter() - t0
             d["cat"], d["ok"] = _classify(d, expected, NEEDS_INFO.get(q, ""), accepted_options(q, expected)[1:])
             row[mode] = d
@@ -1448,6 +1455,9 @@ async def compare_selection(
             print("\n".join(lines), flush=True)
         else:
             print(f"  [{i:>2}/{len(_ACTIVE)}] ikisi de OK  {q!r}{multi}", flush=True)
+        # Gerçek akış "agent" modudur; terminale onun hatası basılır, ikisi de dosyaya yazılır.
+        llm_trace.report(q, plan_calls + mode_calls["agent"], failed=not b["ok"])
+        llm_trace.report(f"{q} | reranker", mode_calls["reranker"], failed=not a["ok"], shown=[])
         rows.append(row)
 
     pos = [r for r in rows if r["expected"]]
@@ -1862,6 +1872,7 @@ async def run_scenarios(
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
     user_context: str = "mixed",
+    profile: str = "yeni",
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -1870,9 +1881,10 @@ async def run_scenarios(
     (all_diagnostics=True ile hepsinde).
     """
     import time
-    from assistant import AssistantOrchestrator
+    from assistant import PROFILES, AssistantOrchestrator
 
-    orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context)
+    orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context, **PROFILES[profile])
+    print(f"Profil: {profile}")
     print(f"Ajanın gördüğü kullanıcı sözleri: {_USER_CONTEXT_LABELS[orchestrator.user_context]}.", flush=True)
     scenarios = [sc for sc in SCENARIOS if _scenario_matches(sc["name"], name_filter)]
     if not scenarios:
@@ -1889,7 +1901,8 @@ async def run_scenarios(
         for sc in scenarios:
             t0 = time.perf_counter()
             try:
-                run = await orchestrator.handle_message_detailed(sc["query"])
+                with llm_trace.capture() as calls:
+                    run = await orchestrator.handle_message_detailed(sc["query"])
             except Exception as exc:
                 run = None
                 executed, problems = [], [f"istisna: {type(exc).__name__}: {exc}"[:200]]
@@ -1908,6 +1921,7 @@ async def run_scenarios(
             if problems and run is not None and (all_diagnostics or sc["name"] not in diagnosed):
                 diagnosed.add(sc["name"])
                 print_diagnostics(run)
+            llm_trace.report(sc["name"], calls, failed=bool(problems))
 
     print("\n### Senaryo özeti")
     width = max(len(n) for n in passes) if passes else 10
@@ -1918,6 +1932,8 @@ async def run_scenarios(
     total_ok = sum(passes.values())
     total = repeat * len(scenarios)
     print(f"  TOPLAM: {total_ok}/{total} ({_pct(total_ok / total if total else 0)})")
+    note(kind="senaryolar", summary={"toplam": f"{total_ok}/{total}"},
+         per_item={name: f"{ok}/{repeat}" for name, ok in passes.items()})
     return total_ok == total
 
 
@@ -1949,7 +1965,11 @@ def print_diagnostics(run) -> None:
 # ---------------------------------------------------------------------------
 
 async def main(argv: Optional[Sequence[str]] = None) -> int:
+    from assistant import DEFAULT_PROFILE, PROFILES
+
     parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
+                        help="--scenarios ve --compare-selection: orkestratör ayarları, eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
     parser.add_argument("--with-reranker", action="store_true")
     parser.add_argument("--scenarios", action="store_true")
     parser.add_argument("--show-misses", action="store_true")
@@ -1997,7 +2017,9 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="--scenarios ile: senaryo numarası/numaraları (ör. '5' veya '5,8') ya da addaki bir metin (ör. 'koşul')")
     parser.add_argument("--all-diagnostics", action="store_true",
                         help="--scenarios ile: her başarısızlıkta tanı bas (varsayılan: senaryo başına ilk)")
+    llm_trace.add_argument(parser)
     args = parser.parse_args(argv)
+    llm_trace.setup(args.llm_output, heldout=args.set != "dev" and not args.scenarios)
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
 
@@ -2035,6 +2057,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             await reroute_sweep(_ACTIVE)
         return 0
 
+    if args.compare_selection or args.scenarios:
+        note(profile=args.profile, options=PROFILES[args.profile])
     if args.compare_selection:
         runs = []
         for rep_i in range(max(1, args.repeat)):
@@ -2042,9 +2066,14 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"\n--- Tur {rep_i + 1}/{args.repeat} ---", flush=True)
             runs.append(await compare_selection(min(args.query_timeout, 90.0), args.top_k, args.show_all,
                                                 domain_source=args.domain_source,
-                                                user_context=user_context))
+                                                user_context=user_context, profile=args.profile))
         if len(runs) > 1:
             print_compare_repeat_summary(runs)
+        rows = [row for run in runs for row in run]
+        note(set=args.set, kind="compare-selection",
+             summary={m: f"{sum(bool(r[m]['ok']) for r in rows)}/{len(rows)}" for m in ("agent", "reranker")},
+             per_item={q: f"{sum(bool(r['agent']['ok']) for r in rows if r['q'] == q)}/{len(runs)}"
+                       for q in dict.fromkeys(r["q"] for r in rows)})
         return 0
 
     if args.scenarios:
@@ -2053,6 +2082,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             name_filter=args.only,
             all_diagnostics=args.all_diagnostics,
             user_context=user_context,
+            profile=args.profile,
         )
         return 0 if ok else 1
 
@@ -2091,4 +2121,4 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))

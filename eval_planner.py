@@ -52,6 +52,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import re
 
+import llm_trace
+from run_log import note, run_saved
 from tools_pool import ALL_TOOLS, READ_ONLY_TOOLS, TOOL_DOMAINS
 
 # Mesajda göreli tarih bildiren kelimeler (alıntıda aranır).
@@ -457,7 +459,8 @@ async def evaluate_one(orch, item: dict) -> PlanEval:
             if ti in task_to_exp:
                 continue
             try:
-                global_res = await orch.retriever.retrieve(t.task_instruction, t.search_queries, domain=None)
+                global_res = await orch.retriever.retrieve(
+                    t.task_instruction, orch.search_queries_for(t), domain=None)
                 global_names = [x.name for x in global_res.tools]
             except Exception:
                 global_names = []
@@ -611,8 +614,8 @@ LENIENT_USER_CONTEXTS = ("mixed", "full")
 
 
 async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None,
-              user_context: str = "mixed") -> bool:
-    from assistant import AssistantOrchestrator
+              user_context: str = "mixed", profile: str = "yeni") -> bool:
+    from assistant import PROFILES, AssistantOrchestrator
 
     items = _dev_set() + _heldout_set() if set_name == "all" else SETS[set_name]()
     if queries:
@@ -635,7 +638,9 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
         print(f"Alternatif araç birincil araçla aynı alanda olmalı: {cross}")
         return False
 
-    orch = AssistantOrchestrator(user_context=user_context)
+    orch = AssistantOrchestrator(user_context=user_context, **PROFILES[profile])
+    note(profile=profile, options=PROFILES[profile])
+    print(f"Profil: {profile}")
     print(f"Ajanın gördüğü kullanıcı sözleri: {user_context} "
           f"({'alıntıda olmayan ama mesajda bulunan değer uyarı' if user_context in LENIENT_USER_CONTEXTS else 'alıntıda olmayan değer hata'}).")
     all_evals: List[PlanEval] = []
@@ -645,7 +650,8 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
         if repeat > 1:
             print(f"\n--- Tur {r}/{repeat} ---")
         for i, it in enumerate(items, 1):
-            ev = await evaluate_one(orch, it)
+            with llm_trace.capture() as calls:
+                ev = await evaluate_one(orch, it)
             all_evals.append(ev)
             per_query_ok[it["q"]] += ev.ok
             print(f"[{'OK ' if ev.ok else 'HATA'}] {i:2}/{len(items)} {it['q'][:90]!r}  ({ev.seconds:.1f} sn)", flush=True)
@@ -655,6 +661,7 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
                 print(f"      ~ {w}")
             if ev.lines and (show_all or not ev.ok):
                 print("\n".join(ev.lines))
+            llm_trace.report(it["q"], calls, failed=not ev.ok)
 
     tot = {k: sum(e.counts.get(k, 0) for e in all_evals) for k in all_evals[0].counts} if all_evals else {}
     n = len(all_evals)
@@ -677,6 +684,11 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
     print(f"  Alıntı yok/bulunamadı (tüm mesaja düşer)  {tot['quote_fallback']}")
     print(f"  Mesajda olmayan adres ekledi        {tot['invented_email']}")
     print(f"  Ortalama planlama süresi            {mean(e.seconds for e in all_evals):.1f} sn")
+    note(set=set_name, counts=tot,
+         summary={"doğru plan": f"{ok}/{n}", "yanlış ajan": tot.get("wrong_agent", 0),
+                  "eksik işlem": tot.get("missing", 0), "fazla alt istek": tot.get("extra", 0),
+                  "ort. planlama": f"{mean(e.seconds for e in all_evals):.1f} sn"},
+         per_item={q: f"{k}/{repeat}" for q, k in per_query_ok.items()})
     if repeat > 1:
         flaky = [q for q, k in per_query_ok.items() if 0 < k < repeat]
         always = [q for q, k in per_query_ok.items() if k == 0]
@@ -692,7 +704,11 @@ async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str]
 
 
 async def main(argv: Optional[Sequence[str]] = None) -> int:
+    from assistant import DEFAULT_PROFILE, PROFILES
+
     parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
+                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--show-all", action="store_true", help="Doğru planların ayrıntısını da göster")
@@ -703,12 +719,14 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="Ajanın gördüğü kullanıcı sözleri (gerçek akış: mixed). mixed/full'da alıntıda "
                              "olmayan ama mesajda bulunan değer uyarıdır; quote/none'da hatadır.")
     parser.add_argument("--verbose", action="store_true")
+    llm_trace.add_argument(parser)
     args = parser.parse_args(argv)
+    llm_trace.setup(args.llm_output, heldout=args.set != "dev")
     if args.verbose:
         logging.getLogger().setLevel(logging.INFO)
-    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries, args.user_context)
+    ok = await run(args.set, max(1, args.repeat), args.show_all, args.queries, args.user_context, args.profile)
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))

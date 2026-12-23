@@ -28,6 +28,7 @@ da tarar). Tarihler çalıştırma gününe göredir.
     python eval_multiturn.py                 # tüm konuşmalar
     python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
     python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
+    python eval_multiturn.py --profile eski         # planlayıcının yükü azaltılmadan önceki davranış
     python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
     python eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
 """
@@ -40,9 +41,11 @@ import sys
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from assistant import AssistantOrchestrator
+from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
 from conversation import MAX_CONTEXT_TURNS, ConversationState
 from eval_retrieval import INFRA_ERROR_CODES, select_items
+import llm_trace
+from run_log import note, run_saved
 from tools_pool import ALL_TOOLS
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
@@ -205,9 +208,12 @@ def print_turn(run, context_turns: int, pending_before: int) -> None:
         for t in run.plan.tasks:
             extra = (f" | bağımlılık={t.depends_on}" if t.depends_on else "") + \
                     (f" | koşul={t.condition!r}" if t.condition else "") + \
-                    (f" | önceki_işlem={t.context_refs}" if getattr(t, "context_refs", None) else "")
+                    (f" | önceki_işlem={t.context_refs}" if getattr(t, "context_refs", None) else "") + \
+                    (f" | bekleyen={t.pending_ref}" if getattr(t, "pending_ref", "") else "")
             print(f"        - {t.task_id} -> {t.agent_id} | {t.task_instruction}{extra}")
             print(f"          alıntı={t.user_quotes} | sorgular={t.search_queries}")
+        if getattr(run.plan, "cancelled_pending", None):
+            print(f"        vazgeçilen: {run.plan.cancelled_pending}")
     for res in run.results:
         status = "YAPILDI" if res.success else (res.error_code or "BAŞARISIZ")
         print(f"      * {res.task_id} / {res.agent_id}: {status}")
@@ -232,12 +238,15 @@ async def run_conversation(orch: AssistantOrchestrator, conv: dict, verbose: boo
     for k, spec in enumerate(conv["turns"], 1):
         context_turns = min(len(state.turns), MAX_CONTEXT_TURNS)
         pending_before = len(state.pending)
+        label = f"{conv['name']} / tur {k}"
         try:
-            run = await asyncio.wait_for(orch.handle_message_detailed(spec["query"], state),
-                                         timeout=TURN_TIMEOUT)
+            with llm_trace.capture() as calls:
+                run = await asyncio.wait_for(orch.handle_message_detailed(spec["query"], state),
+                                             timeout=TURN_TIMEOUT)
         except Exception as exc:
             turn_problems.append((k, [f"altyapı hatası: {type(exc).__name__}: {exc}"[:200]]))
             print(f"    Tur {k}: {spec['query']!r}\n      HATA: {type(exc).__name__}: {exc}"[:300])
+            llm_trace.report(label, calls, failed=True)
             break
         executed, problems = check_turn(spec, run, state)
         for name in executed:
@@ -252,6 +261,7 @@ async def run_conversation(orch: AssistantOrchestrator, conv: dict, verbose: boo
         else:
             print(f"      bağlam: {context_turns} önceki tur (en fazla {MAX_CONTEXT_TURNS}), "
                   f"{pending_before} bekleyen işlem | asistan: {_short(run.response, 160)!r}")
+        llm_trace.report(label, calls, failed=bool(problems))
         turn_problems.append((k, problems))
     total_problems = []
     for name, n in conv.get("totals", {}).items():
@@ -270,15 +280,19 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="her konuşmayı N kez çalıştır")
     parser.add_argument("--only", default=None,
                         help="konuşma seçimi: harf (a,g), sıra numarası (1,7) veya addaki bir metin")
+    parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
+                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
     parser.add_argument("--reroute-margin", default=None,
                         help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
     parser.add_argument("--no-tool-recovery", default=None,
-                        help="'uygun araç yok' sonrası: replan, global veya off; verilmezse varsayılan")
+                        help="'uygun araç yok' sonrası: reassign, replan, global veya off; verilmezse profildeki")
     parser.add_argument("--domain-fallback", action="store_true",
                         help="alan taşımayı aç (eski davranış): alanında aday kalmayan istek başka alana taşınır")
     parser.add_argument("--verbose", action="store_true",
                         help="başarılı turlarda da planı ve araç argümanlarını yazdır (hatalı turlarda hep yazdırılır)")
+    llm_trace.add_argument(parser)
     args = parser.parse_args(argv)
+    llm_trace.setup(args.llm_output)
 
     unknown = {t for c in CONVERSATIONS for spec in c["turns"]
                for key in ("run", "forbid") for t in spec.get(key, set()) if t not in ALL_TOOLS}
@@ -300,7 +314,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"--only {args.only!r} hiçbir konuşmayla eşleşmedi.")
             return 2
 
-    kwargs = {}
+    kwargs = dict(PROFILES[args.profile])
     if args.reroute_margin is not None:
         kwargs["reroute_margin"] = (None if args.reroute_margin.lower() in {"off", "none", "kapalı"}
                                     else float(args.reroute_margin))
@@ -309,7 +323,8 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.domain_fallback:
         kwargs["domain_fallback"] = True
     orch = AssistantOrchestrator(**kwargs)
-    print(f"Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'} | "
+    note(profile=args.profile, options=kwargs)
+    print(f"Profil: {args.profile} | Skor yönlendirmesi eşiği: {orch.reroute_margin if orch.reroute_margin is not None else 'kapalı'} | "
           f"alan taşıma: {'açık' if getattr(orch, 'domain_fallback', True) else 'kapalı'} | "
           f"'uygun araç yok' sonrası: {getattr(orch, 'no_tool_recovery', 'global')}")
     results: Dict[str, List[Tuple[bool, List[Tuple[int, List[str]]], float]]] = {c["name"]: [] for c in convs}
@@ -337,8 +352,10 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         detail = " | " + ", ".join(f"{k} x{v}" for k, v in sorted(fails.items())) if fails else ""
         print(f"  {name:<{width}}  {ok}/{len(runs)}  ort. {avg:5.1f} sn{detail}")
     print(f"  TOPLAM: {total_ok}/{total}")
+    note(summary={"toplam": f"{total_ok}/{total}"},
+         per_item={name: f"{sum(1 for r in runs if r[0])}/{len(runs)}" for name, runs in results.items()})
     return 0 if total_ok == total else 1
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(run_saved(__file__, main))
