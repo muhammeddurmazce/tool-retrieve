@@ -426,7 +426,7 @@ Planlama Kuralları:
    değildir, "araç muayenesi randevusu" havuz aracı kiralamak değildir. Mesajın bir kısmı kapsam
    dışıysa yalnızca o kısmı atla, diğer işlemleri planla. Mesajın tamamı kapsam dışıysa
    needs_agents=true ve tasks=[] döndür; kapsam dışı kısmı asistan kullanıcıya ayrıca bildirecek.
-{self._context_rules(context)}{self._replan_rules(feedback)}{self._plan_format_rules(context)}
+{self._context_rules(context)}{self._replan_rules(feedback)}{self._plan_format_rules()}
 <kullanici_mesaji>
 {user_query}
 </kullanici_mesaji>
@@ -559,12 +559,9 @@ Planlama Kuralları:
             f"{context}\n"
         )
 
-    def _plan_format_rules(self, context: str = "") -> str:
+    def _plan_format_rules(self) -> str:
         if self.planner_mode != "text":
             return ""
-        pending_note = (
-            "Cevaplanan bekleyen işlemin kimliği (B ile başlayan) `context_refs`'e değil `pending_ref`'e yazılır.\n"
-            if self.pending_mode == "ledger" and "<bekleyen_islemler>" in context else "")
         example = {
             "needs_agents": True,
             "tasks": [
@@ -596,7 +593,7 @@ Planlama Kuralları:
             "hr_agent, mail_agent, finance_agent, it_agent, office_agent.\n"
             "Sohbet mesajlarında: {\"needs_agents\": false, \"tasks\": []}\n"
             "`context_refs` yalnızca sohbetin devamında, <yapilmis_islemler> kimlikleri için doldurulur; "
-            "aksi halde [] kalır.\n" + pending_note +
+            "aksi halde [] kalır.\n"
             "Örnek (\"IT-4471 destek kaydımın durumuna bak, sonucu tamer.oz@ornek.com.tr adresine "
             "bildir; MSG-5512 numaralı mailde PDF eki varsa o maili arşivle\" mesajı için):\n" + json.dumps(example, ensure_ascii=False, indent=2) + "\n"
         )
@@ -796,6 +793,8 @@ Planlama Kuralları:
           geçerlidir: istenmeyen bir yazma, eksik bir yazmadan kötüdür).
         - pending_ref: ajan, talimat, koşul, önceki alıntılar ve yapılmış işlerin kimlikleri eklenir.
           Bir kimlik en fazla bir kez çalışır; ikinci alt isteğin sözleri ilkine eklenir.
+        - Vazgeçilen kimliği taşıyan ama başka ajana ait, kendi talimatı olan alt istek
+          ("vazgeçtim, onun yerine ...") yeni işlemdir; vazgeçilen işlem yine kapanır.
         - Planlayıcı kimliği yanlış alana (context_refs) yazdıysa pending_ref sayılır (_misplaced_ref).
         - Cevaplanan işlemi bekleyenler ve cevaplanan işlemin beklediği açık işlemler plana
           bağımlılıklarıyla eklenir.
@@ -816,6 +815,10 @@ Planlama Kuralları:
                    or self._copied_pending(t, open_by_ref, user_query))
             t = t.model_copy(update={
                 "context_refs": [r for r in t.context_refs if _ref_key(r) not in open_by_ref]})
+            if (ref in cancelled and ref in open_by_ref and t.task_instruction.strip()
+                    and t.agent_id not in ("", open_by_ref[ref].agent_id)):
+                logger.info(f"[Asistan] {t.task_id}: vazgeçilen {ref} yerine istenen yeni işlem sayıldı.")
+                ref = ""
             if ref in cancelled:
                 logger.info(f"[Asistan] {t.task_id}: {ref} için vazgeçildi, çalıştırılmayacak.")
                 continue
