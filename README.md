@@ -29,6 +29,8 @@
 | `app.py`, `ui.html` | Web arayüzü (ek kütüphane gerektirmez) |
 | `main.py` | Konsoldan 4 örnek senaryo |
 | `evals/eval_retrieval.py` | Araç araması, seçim akışı karşılaştırması ve 20 uçtan uca senaryo |
+| `evals/run_all.py` | Bütün eval'leri iki profille koşar, karşılaştırma tablosu yazar |
+| `evals/eval_partial.py` | Kısmi başarı: bir işteki kayıtlardan biri yapılamadığında (araç hatası enjeksiyonu) kayıt, yanıt ve bağlı iş doğru mu |
 | `evals/eval_planner.py` | Planlayıcı test seti |
 | `llm_trace.py` | LLM çağrılarının tam çıktısını kaydeder ve gösterir |
 | `run_log.py` | Eval çalıştırmalarını `eval_runs/` altına kaydeder |
@@ -48,6 +50,9 @@ cp config.example.py config.py   # sunucu adresi, model adları
 python app.py                                       # http://127.0.0.1:8765
 python main.py                                      # ONAY_SOR=1 ile yazma işlemleri onay ister
 
+python evals/run_all.py --check                     # sunucu hazır mı
+python evals/run_all.py --repeat 3                  # genel ölçüm: yeni / kismi karşılaştırması (--quick: hızlı deneme)
+python evals/eval_partial.py --repeat 3             # kısmi başarı (--only a,f)
 python evals/eval_retrieval.py --set dev                  # araç araması (LLM çağrısı yok)
 python evals/eval_retrieval.py --set heldout2 --compare-selection --repeat 3   # hiç bakılmamış set
 python evals/eval_retrieval.py --scenarios --repeat 3     # --only 5,8 / --verbose
@@ -67,7 +72,7 @@ python evals/eval_retrieval.py --scenarios --user-context none            # ajan
 
 `--compare-selection` varsayılan olarak alanı planlayıcıdan alır (gerçek akış). `--domain-source label` alanı etiketten alır; bu, planlayıcının hep doğru alanı seçtiği varsayımıyla ölçülen üst sınırdır.
 
-`--profile eski|yeni|yalin` (dört eval betiğinde de var) planlayıcının yükü azaltılmadan önceki ve sonraki davranışı karşılaştırır. `yeni` varsayılandır. `yalin` ayrıca planlayıcıdan arama ifadesi istemez. Ayarlar `assistant.PROFILES` içindedir.
+`--profile eski|yeni|yalin|kismi` (dört eval betiğinde de var) planlayıcının yükü azaltılmadan önceki ve sonraki davranışı karşılaştırır. `yeni` varsayılandır. `yalin` ayrıca planlayıcıdan arama ifadesi istemez. `kismi`, `yeni`ye ek olarak sonucu çağrı başına tutar (`partial_results`): bir alt istekteki kayıtların yalnızca bir kısmı yapılabildiyse sonuç "kısmen yapıldı" olur; yapılanlar ve yapılamayanlar yanıta, bağlı işlemlere ve sohbet kaydına ayrı ayrı gider, aynı işte yapılmış bir yazma tekrar çalıştırılmaz. Ayarlar `assistant.PROFILES` içindedir.
 
 Her eval çalıştırması `eval_runs/` altında kendi klasörüne kaydedilir: `output.txt` (ekran çıktısının tamamı) ve `meta.json` (komut, commit, profil, süre, özet sayılar, öğe başına sonuç). `eval_runs/INDEX.md` tüm çalıştırmaları listeler. Sunucu adresleri maskelenir. `EVAL_RUNS_DIR` klasörü değiştirir, `EVAL_RUNS_DIR=off` kaydı kapatır.
 

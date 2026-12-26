@@ -17,7 +17,8 @@ LLM'e giden metinler üç türe ayrılır:
                olarak geçer; bu yüzden tanımlarda yalnızca ayırt edici terimler aranır.
 
 Eval metinleri: eval_retrieval.py (LABELED=dev, HELDOUT=heldout, HELDOUT2=heldout2, SCENARIOS),
-eval_planner.py (_dev_set, _heldout_set) ve eval_multiturn.py (CONVERSATIONS).
+eval_planner.py (_dev_set, _heldout_set) eval_multiturn.py (CONVERSATIONS)
+ve eval_partial.py (SCENARIOS).
 
 Kontroller (metinler Türkçe küçük harfe çevrilir, noktalama atılır):
   n-gram         örnek: ortak 3 kelimelik dizi; prompt: ortak 4 kelimelik dizi.
@@ -65,6 +66,7 @@ EVAL_SOURCES = {
     ("eval_planner.py", "_dev_set"): "planner/dev",
     ("eval_planner.py", "_heldout_set"): "planner/heldout",
     ("eval_multiturn.py", "CONVERSATIONS"): "çok turlu",
+    ("eval_partial.py", "SCENARIOS"): "kısmi başarı",
 }
 
 # Prompt dosyalarında "tanım" sayılan kapsamlar (ne yapıldığını anlatır, örnek değildir).
