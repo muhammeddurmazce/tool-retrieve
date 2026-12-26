@@ -25,12 +25,12 @@ Konuşma sonunda:
 Senaryo metinleri eval setlerinde ve prompt'larda geçmez (check_leakage.py bu dosyayı
 da tarar). Tarihler çalıştırma gününe göredir.
 
-    python eval_multiturn.py                 # tüm konuşmalar
-    python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
-    python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
-    python eval_multiturn.py --profile eski         # planlayıcının yükü azaltılmadan önceki davranış
-    python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
-    python eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
+    python evals/eval_multiturn.py                 # tüm konuşmalar
+    python evals/eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
+    python evals/eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
+    python evals/eval_multiturn.py --profile eski         # planlayıcının yükü azaltılmadan önceki davranış
+    python evals/eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
+    python evals/eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
 """
 
 import argparse
@@ -39,7 +39,11 @@ import datetime as _dt
 import logging
 import sys
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
 from conversation import MAX_CONTEXT_TURNS, ConversationState

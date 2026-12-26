@@ -17,11 +17,11 @@ toparlanma yolu ölçülsün (--reroute-margin ile açılabilir). Alan taşıma 
 de varsayılan olarak kapalıdır; açıkken yanlış ajana verilen istek, ajan çalışmadan önce
 kodla başka alana taşınabilir (--domain-fallback).
 
-    python eval_replan.py                                   # enjeksiyon, varsayılan profil
-    python eval_replan.py --profile eski                    # enjeksiyon, eski ayarlar
-    python eval_replan.py --clean                           # temiz akış
-    python eval_replan.py --modes replan,off --repeat 3
-    python eval_replan.py --each-task                       # her alt istek ayrı ayrı yanlış ajana
+    python evals/eval_replan.py                                   # enjeksiyon, varsayılan profil
+    python evals/eval_replan.py --profile eski                    # enjeksiyon, eski ayarlar
+    python evals/eval_replan.py --clean                           # temiz akış
+    python evals/eval_replan.py --modes replan,off --repeat 3
+    python evals/eval_replan.py --each-task                       # her alt istek ayrı ayrı yanlış ajana
 """
 
 import argparse
@@ -29,7 +29,11 @@ import asyncio
 import logging
 import sys
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from assistant import DEFAULT_PROFILE, NO_TOOL_RECOVERY_MODES, PROFILES, AssistantOrchestrator
 from eval_retrieval import SCENARIOS, check_scenario, select_items

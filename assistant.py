@@ -316,7 +316,7 @@ class AssistantOrchestrator:
         # 41 mesaj x 3 tekrarda hiç yanlış ajan seçmedi (yönlendirmeyle düzelen: 0; planlayıcı
         # ifadeleriyle eşik taraması: 342/342 doğru alan), yönlendirme ise doğru seçimi bozdu
         # (dev #80; çok turlu ölçümde e, g, h). Kod ve seçenek duruyor; açmak için eşik verin
-        # (eski varsayılan 0.05) ve önce eval_retrieval.py --set dev --reroute-sweep ile ölçün.
+        # (eski varsayılan 0.05) ve önce evals/eval_retrieval.py --set dev --reroute-sweep ile ölçün.
         self.reroute_margin = reroute_margin
         # Ajan hiç araç çalıştırmadan "uygun araç yok" derse:
         #   "reassign": (varsayılan) kısa bir çağrı, yapılamayan her iş için yalnızca başka bir

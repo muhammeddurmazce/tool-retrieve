@@ -105,6 +105,14 @@ def _git(*args: str) -> str:
         return ""
 
 
+def _script_path(script: str) -> str:
+    """Betiğin depo köküne göre yolu (ör. evals/eval_planner.py)."""
+    try:
+        return Path(script).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return Path(script).name
+
+
 def _swap_log_streams(old: Any, new: Any) -> None:
     """Log satırları da kaydedilsin: handler'lar akışı import sırasında tutmuş olur."""
     for h in logging.getLogger().handlers:
@@ -151,7 +159,7 @@ def run_saved(script: str, main: Callable[[], Awaitable[int]]) -> int:
 
     meta: Dict[str, Any] = {
         "eval": eval_name,
-        "command": mask("python " + " ".join([Path(script).name, *sys.argv[1:]])),
+        "command": mask("python " + " ".join([_script_path(script), *sys.argv[1:]])),
         "started": started.strftime("%Y-%m-%d %H:%M:%S"),
         "commit": _git("rev-parse", "--short", "HEAD"),
         "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),

@@ -5,10 +5,10 @@ Yalnızca planlayıcı (mesaj başına 1 LLM çağrısı) ve her alt isteğin ar
 (embedding) çalışır; ajanlar ve araçlar ÇALIŞMAZ.
 
 Kullanım:
-    python eval_planner.py                     # dev seti
-    python eval_planner.py --set heldout       # hiç bakılmamış set
-    python eval_planner.py --set all --repeat 3
-    python eval_planner.py --show-all          # doğru mesajların ayrıntısı da
+    python evals/eval_planner.py                     # dev seti
+    python evals/eval_planner.py --set heldout       # hiç bakılmamış set
+    python evals/eval_planner.py --set all --repeat 3
+    python evals/eval_planner.py --show-all          # doğru mesajların ayrıntısı da
 
 Ölçülenler (mesaj başına):
   - eksik işlem     : beklenen bir işlem için alt istek yok
@@ -48,9 +48,13 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from statistics import mean
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import re
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import llm_trace
 from run_log import note, run_saved

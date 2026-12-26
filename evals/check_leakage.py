@@ -34,10 +34,10 @@ Kontroller (metinler Türkçe küçük harfe çevrilir, noktalama atılır):
                  en az %60'ı ortak.
 
 Kullanım:
-    python check_leakage.py              # tüm eşleşmeler
-    python check_leakage.py --summary    # yalnızca sayılar
-    python check_leakage.py --strict     # araç örneklerindeki işlev adı örtüşmeleri de sayılır
-    python check_leakage.py --root DIR   # başka bir klasördeki dosyaları tara (ör. eski sürüm)
+    python evals/check_leakage.py              # tüm eşleşmeler
+    python evals/check_leakage.py --summary    # yalnızca sayılar
+    python evals/check_leakage.py --strict     # araç örneklerindeki işlev adı örtüşmeleri de sayılır
+    python evals/check_leakage.py --root DIR   # başka bir klasördeki dosyaları tara (ör. eski sürüm)
 Çıkış kodu: eşleşme yoksa 0, varsa 1.
 """
 
@@ -50,7 +50,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
+EVALS_DIR = "evals"
 
 PROMPT_FILES = ["assistant.py", "specialized_agent.py", "retriever.py"]
 TOOLS_FILE = "tools_pool.py"
@@ -314,7 +315,10 @@ def _top_level(tree: ast.Module, name: str) -> Optional[ast.AST]:
 def collect_eval_texts() -> List[EvalText]:
     out: List[EvalText] = []
     for (fname, name), label in EVAL_SOURCES.items():
-        tree = ast.parse((ROOT / fname).read_text(encoding="utf-8"))
+        path = ROOT / EVALS_DIR / fname
+        if not path.exists():       # --root ile taranan eski sürümlerde betikler kök klasördedir
+            path = ROOT / fname
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         node = _top_level(tree, name)
         if node is None:
             print(f"UYARI: {fname} içinde '{name}' bulunamadı", file=sys.stderr)
@@ -454,7 +458,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--summary", action="store_true", help="Yalnızca sayıları yaz")
     parser.add_argument("--root", default=None,
-                        help="Dosyaların okunacağı klasör (varsayılan: bu betiğin klasörü)")
+                        help="Dosyaların okunacağı klasör (varsayılan: deponun kök klasörü)")
     parser.add_argument("--strict", action="store_true",
                         help="Araç örneklerinde işlev adından oluşan ortak n-gram'ları da say")
     args = parser.parse_args(argv)

@@ -12,6 +12,7 @@ import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(sys.path[0], "evals"))
 
 try:  # gerçek config varsa onu kullan; yoksa çağrılmayacak sahte fonksiyonlar
     import config  # noqa: F401

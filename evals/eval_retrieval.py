@@ -2,20 +2,20 @@
 Tool RAG değerlendirme ve eşik kalibrasyonu.
 
 Kullanım:
-    python eval_retrieval.py                  # yalnızca retrieval (LLM çağrısı yok)
-    python eval_retrieval.py --with-reranker  # + reranker ile nihai seçim doğruluğu
-    python eval_retrieval.py --with-reranker --only-llm   # yalnızca LLM'e giden sorgular
-    python eval_retrieval.py --scenarios      # senaryoları uçtan uca doğrula
-    python eval_retrieval.py --scenarios --repeat 5        # her senaryoyu 5 kez, özet tablo
-    python eval_retrieval.py --scenarios --only 5,8        # yalnızca 5. ve 8. senaryo
-    python eval_retrieval.py --set heldout                 # hiç bakılmamış set
-    python eval_retrieval.py --set heldout --with-reranker --only-llm
-    python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
-    python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
-    python eval_retrieval.py --scenarios --user-context quote # ajan yalnızca alıntıları görür
-    python eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
-    python eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
-    python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
+    python evals/eval_retrieval.py                  # yalnızca retrieval (LLM çağrısı yok)
+    python evals/eval_retrieval.py --with-reranker  # + reranker ile nihai seçim doğruluğu
+    python evals/eval_retrieval.py --with-reranker --only-llm   # yalnızca LLM'e giden sorgular
+    python evals/eval_retrieval.py --scenarios      # senaryoları uçtan uca doğrula
+    python evals/eval_retrieval.py --scenarios --repeat 5        # her senaryoyu 5 kez, özet tablo
+    python evals/eval_retrieval.py --scenarios --only 5,8        # yalnızca 5. ve 8. senaryo
+    python evals/eval_retrieval.py --set heldout                 # hiç bakılmamış set
+    python evals/eval_retrieval.py --set heldout --with-reranker --only-llm
+    python evals/eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
+    python evals/eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+    python evals/eval_retrieval.py --scenarios --user-context quote # ajan yalnızca alıntıları görür
+    python evals/eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
+    python evals/eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
+    python evals/eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
 
 Etiketli seti büyüttükçe (hedef: 100-150 sorgu) sonuçlar güvenilir hale gelir.
 Sorguları araçların örnek cümlelerinden FARKLI yaz; aynı cümleleri koymak
@@ -30,7 +30,11 @@ import re
 import sys
 from dataclasses import dataclass
 from statistics import mean
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from retriever import DEFAULT_AGENT_TOP_K, DomainToolRetriever, ToolSearchHit
 import llm_trace
