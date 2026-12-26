@@ -1899,8 +1899,8 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
 
     if run.plan is None:
         problems.append("plan oluşturulamadı")
-    infra = [f"{res.task_id}={res.error_code}" for res in run.results
-             if not res.success and res.error_code in INFRA_ERROR_CODES]
+    infra = [f"{res.task_id}={res.interrupted_by or res.error_code}" for res in run.results
+             if not res.success and (res.interrupted_by or res.error_code) in INFRA_ERROR_CODES]
     if infra:
         problems.append(f"altyapı hatası: {infra}")
 

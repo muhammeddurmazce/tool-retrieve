@@ -201,8 +201,8 @@ def check_turn(spec: dict, run, state: ConversationState) -> Tuple[List[str], Li
 
     if run.plan is None:
         problems.append("plan oluşturulamadı (altyapı)")
-    infra = [f"{res.task_id}={res.error_code}" for res in run.results
-             if not res.success and res.error_code in INFRA_ERROR_CODES]
+    infra = [f"{res.task_id}={res.interrupted_by or res.error_code}" for res in run.results
+             if not res.success and (res.interrupted_by or res.error_code) in INFRA_ERROR_CODES]
     if infra:
         problems.append(f"altyapı hatası: {infra}")
 

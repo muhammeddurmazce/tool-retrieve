@@ -13,6 +13,7 @@ from conversation import ConversationState, DoneAction, PendingAction, quote_fou
 from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import TOOL_DOMAINS
 from specialized_agent import (
+    PARTIAL_CODE,
     AgentExecutionResult,
     ApprovalCallback,
     SpecializedAgent,
@@ -178,11 +179,14 @@ SEARCH_SOURCES = ("both", "instruction", "planner")
 #   eski:  planlayıcının yükü azaltılmadan önceki davranış.
 #   yeni:  varsayılan ayarlar.
 #   yalin: yeni + planlayıcıdan arama ifadesi istenmez (search_queries kalkarsa ne olur?).
+#   kismi: yeni + sonuç çağrı başına tutulur, "kısmen yapıldı" durumu vardır (partial_results).
 PROFILES: Dict[str, Dict[str, Any]] = {
     "eski": dict(pending_mode="planner", search_source="planner", no_tool_recovery="replan", domain_min_score=True),
     "yeni": dict(pending_mode="ledger", search_source="both", no_tool_recovery="reassign", domain_min_score=False),
     "yalin": dict(pending_mode="ledger", search_source="instruction", no_tool_recovery="reassign",
                   domain_min_score=False),
+    "kismi": dict(pending_mode="ledger", search_source="both", no_tool_recovery="reassign", domain_min_score=False,
+                  partial_results=True),
 }
 DEFAULT_PROFILE = "yeni"
 NO_TOOL_RECOVERY_MODES = ("reassign", "replan", "global", "off")
@@ -282,6 +286,7 @@ class AssistantOrchestrator:
         domain_min_score: bool = False,
         search_source: str = "both",
         pending_mode: str = "ledger",
+        partial_results: bool = False,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -358,6 +363,11 @@ class AssistantOrchestrator:
         if pending_mode not in PENDING_MODES:
             raise ValueError(f"pending_mode şunlardan biri olmalı: {PENDING_MODES}")
         self.pending_mode = pending_mode
+        # partial_results: bir alt istek birden fazla kayıt yapıp yalnızca bir kısmını başardığında
+        #   False (varsayılan): sonuç araç adına göre tek bir başarılı/başarısız değeridir.
+        #   True:  "kısmen yapıldı" ayrı bir sonuçtur: yapılanlar ve yapılamayanlar yanıta, bağlı
+        #          işlemlere ve sohbet kaydına ayrı ayrı gider.
+        self.partial_results = partial_results
         if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:
             raise ValueError(f"no_tool_recovery şunlardan biri olmalı: {NO_TOOL_RECOVERY_MODES}")
         self.no_tool_recovery = no_tool_recovery
@@ -937,7 +947,10 @@ Planlama Kuralları:
         self, task: AgentTaskPlan, completed: Dict[str, AgentExecutionResult]
     ) -> Optional[AgentExecutionResult]:
         """Bağımlı olunan istekler başarıyla bitmediyse bu isteği çalıştırmadan sonuç döndürür."""
-        blocked = [completed[d] for d in task.depends_on if not completed[d].success]
+        # Kısmen yapılmış iş bağlı işlemi durdurmaz (yapılamayanlar da ona bildirilir); kalan kısım
+        # kullanıcıdan bilgi bekliyorsa bağlı işlem de bekler.
+        blocked = [completed[d] for d in task.depends_on
+                   if not completed[d].success and not (completed[d].partial and not completed[d].missing_info)]
         if not blocked:
             return None
         # En "açıklayıcı" nedeni seç: koşul > bilgi bekleniyor > hata.
@@ -946,7 +959,7 @@ Planlama Kuralları:
                 task, "SKIPPED_BY_CONDITION",
                 "Bağlı olduğu önceki işlemin koşulu sağlanmadığı için yapılmadı.",
             )
-        if any(b.error_code in {"NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT"} for b in blocked):
+        if any(b.error_code in {"NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT"} or b.partial for b in blocked):
             return self._failed_result(
                 task, "WAITING_FOR_DEPENDENCY_INPUT",
                 "Bağlı olduğu önceki işlem kullanıcıdan bilgi beklediği için henüz yapılmadı.",
@@ -1006,7 +1019,13 @@ Planlama Kuralları:
         else:
             source = f"{user_query}\n{context}"
 
-        base = dict(previous_results=[f"[{d.ref}] {d.instruction} => {o}" for d in refs for o in (d.outputs or ["-"])],
+        def own_part(d: DoneAction) -> str:
+            # Bekleyen bir işin önceki turda yapılmış kısmı: kalan kısım yapılırken tekrarlanmasın.
+            same = self.partial_results and task.pending_ref and d.instruction == task.task_instruction
+            return " (bu GÖREV'in önceden yapılmış kısmı; tekrar yapma, yalnızca kalanı yap)" if same else ""
+
+        base = dict(previous_results=[f"[{d.ref}] {d.instruction}{own_part(d)} => {o}"
+                                      for d in refs for o in d.result_lines()],
                     notes=notes)
         if self.user_context == "none" or not user_query:
             return UserContext(**base)
@@ -1042,6 +1061,8 @@ Planlama Kuralları:
             dep = completed[dep_id]
             for line in dep.verified_outputs():
                 dep_lines.append(f"- [{dep.agent_title}] {line}")
+            for line in dep.failed_lines() if dep.partial else []:
+                dep_lines.append(f"- [{dep.agent_title}] YAPILAMADI (yapılmış gibi kullanma): {line}")
         dependency_context = "\n".join(dep_lines)
 
         if task.depends_on and not dependency_context:
@@ -1079,6 +1100,8 @@ Planlama Kuralları:
                 previous_user_messages=uctx.previous_messages,
                 cross_domain_fallback=self.domain_fallback,
             )
+            if self.partial_results:
+                run_kwargs["partial_results"] = True
             result = await agent.run(tools=tools, notes=notes, primary_tools=primary, **run_kwargs)
 
             # İkinci şans: ajan hiçbir gerçek araç çalıştırmadan "uygun aracım yok"
@@ -1169,8 +1192,10 @@ Planlama Kuralları:
         "SKIPPED_BY_CONDITION": "ÖNCEKİ İŞLEMİN KOŞULU SAĞLANMADIĞI İÇİN YAPILMADI",
         "WAITING_FOR_DEPENDENCY_INPUT": "ÖNCEKİ İŞLEM KULLANICIDAN BİLGİ BEKLEDİĞİ İÇİN HENÜZ YAPILMADI",
         "NO_SUITABLE_TOOL": "UYGUN ARAÇ YOK, YAPILAMADI",
+        PARTIAL_CODE: "KISMEN YAPILDI",
     }
-    _NOT_AN_ERROR = {"NEEDS_USER_INPUT", "CONDITION_NOT_MET", "SKIPPED_BY_CONDITION", "WAITING_FOR_DEPENDENCY_INPUT"}
+    _NOT_AN_ERROR = {"NEEDS_USER_INPUT", "CONDITION_NOT_MET", "SKIPPED_BY_CONDITION", "WAITING_FOR_DEPENDENCY_INPUT",
+                     PARTIAL_CODE}
 
     @classmethod
     def status_label(cls, res: AgentExecutionResult) -> str:
@@ -1194,6 +1219,10 @@ Planlama Kuralları:
                 f"   Durum: {self.status_label(res)}",
                 f"   Araç çıktıları (doğrulanmış):\n{evidence}",
             ]
+            if res.partial:
+                lines += [f"   Yapılamayan: {line}" for line in res.failed_lines()]
+                if res.interrupted_by:
+                    lines.append("   İşlem yarıda kesildi; araç çıktılarında görünmeyen kısım yapılmadı.")
             if res.condition_not_met:
                 lines.append(f"   Koşulun sağlanmama nedeni: {res.condition_not_met}")
             if res.deferred_tools and not res.success:
@@ -1217,6 +1246,11 @@ Planlama Kuralları:
             "  Önceki turda yapılmış işlemleri bu turda yapılmış gibi yeniden anlatma.\n"
             "- Sohbet devam ettiği için selamlamayla (\"Merhaba\" vb.) başlama.\n" + context
         ) if context else ""
+        if any(res.partial for res in results):
+            context_rule = (
+                "- \"KISMEN YAPILDI\": işlemin bir kısmı yapıldı. Yapılanları araç çıktılarından, yapılamayanları\n"
+                "  \"Yapılamayan\" satırlarından ayrı ayrı say; hiçbirini atlama.\n" + context_rule
+            )
         prompt = f"""Sen kullanıcıyla doğrudan iletişim kuran kurumsal Asistansın. Bugünün tarihi: {today_text()} (Europe/Istanbul).
 Kullanıcının isteği tek tek işlemlere ayrıldı ve her işlem ilgili özelleşmiş ajana yaptırıldı.
 Aşağıda her işlemin raporu var. Kullanıcıyla yalnızca sen konuşursun.
@@ -1264,6 +1298,11 @@ Kurallar:
             if res.success:
                 outs = [o.split(": ", 1)[-1] for o in res.verified_outputs()]
                 lines.append(f"- {res.task_instruction}: " + " | ".join(outs))
+            elif res.partial:
+                outs = [o.split(": ", 1)[-1] for o in res.verified_outputs()]
+                lines.append(f"- {res.task_instruction}: kısmen yapıldı. Yapılan: " + " | ".join(outs)
+                             + (". Yapılamayan: " + " | ".join(res.failed_lines()) if res.failed_calls else ""))
+                questions += [m["question"] for m in res.missing_info]
             elif res.error_code == "CONDITION_NOT_MET":
                 lines.append(f"- {res.task_instruction}: koşul sağlanmadığı için yapılmadı"
                              + (f" ({res.condition_not_met})" if res.condition_not_met else "") + ".")
@@ -1408,7 +1447,7 @@ Kurallar:
                         and any(d in retry for d in t.depends_on):
                     retry.add(tid)
                     changed = True
-        done = {tid: r for tid, r in by_id.items() if r.success}
+        done = {tid: r for tid, r in by_id.items() if r.success or r.partial}
         feedback = self.replan_feedback(
             [(tasks[tid], by_id[tid]) for tid in tasks if tid in retry],
             [(tasks[tid], done[tid]) for tid in tasks if tid in done],
@@ -1556,7 +1595,7 @@ null olsun. Beklenen anahtarlar: {", ".join(t.task_id for t, _ in failed)}
             return plan, results, replans
 
         # Yeniden atananları bekledikleri için çalışmamış işler; başka bir engeli kalan işler hariç.
-        done = {tid: r for tid, r in by_id.items() if r.success}
+        done = {tid: r for tid, r in by_id.items() if r.success or r.partial}
         rerun = dict(moved)
         changed = True
         while changed:

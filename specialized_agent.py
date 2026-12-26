@@ -185,20 +185,33 @@ def _interpret_tool_result(result: Any) -> Tuple[bool, str, Optional[str]]:
 # Kayıt yapıları
 # ---------------------------------------------------------------------------
 
+def call_key(tool_name: str, args: Dict[str, Any]) -> Tuple[str, str]:
+    return tool_name, json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
+
+
+PARTIAL_CODE = "PARTIAL_SUCCESS"
+
+
 @dataclass
 class ToolExecutionRecord:
     """Tek bir tool çağrısının yürütme kaydı."""
 
     tool_name: str
-    # ok | error | rejected | deferred | denied | meta | abstain | needs_info | condition_not_met
+    # ok | error | rejected | deferred | denied | duplicate | meta | abstain | needs_info | condition_not_met
     status: str
     args: Dict[str, Any] = field(default_factory=dict)
     output: str = ""
     error: Optional[str] = None
+    turn: int = 0       # ajanın kaçıncı yanıtında istendi
 
     @property
     def success(self) -> bool:
         return self.status == "ok"
+
+    @property
+    def key(self) -> Tuple[str, str]:
+        """Aynı araç + aynı argümanlar = aynı kayıt."""
+        return call_key(self.tool_name, self.args)
 
     @property
     def is_real_call(self) -> bool:
@@ -239,6 +252,18 @@ class AgentExecutionResult:
 
     error_code: Optional[str] = None
     error: Optional[str] = None
+
+    # partial_results=True iken: işin bir kısmı yapıldı, bir kısmı yapılamadı veya bilgi bekliyor
+    # (error_code=PARTIAL_SUCCESS). success yine False'tur; yapılanlar verified_outputs()'tadır.
+    partial: bool = False
+    # Sonunda çözülmemiş başarısız çağrılar (yalnızca partial_results=True iken dolar).
+    failed_calls: List[ToolExecutionRecord] = field(default_factory=list)
+    interrupted_by: Optional[str] = None    # iş yarıda kesildiyse nedeni (ör. LLM_TIMEOUT)
+
+    def failed_lines(self) -> List[str]:
+        """Yapılamayan çağrılar: araç, argümanlar ve neden."""
+        return [f"{r.tool_name}({json.dumps(r.args, ensure_ascii=False, default=str)}): {r.error or r.status}"
+                for r in self.failed_calls]
 
     def verified_outputs(self) -> List[str]:
         """
@@ -383,6 +408,7 @@ class SpecializedAgent:
         allowed_tool_names: Set[str],
         approval_callback: Optional[ApprovalCallback],
         handle_special: Callable[[dict], Awaitable[Tuple[ToolMessage, ToolExecutionRecord]]],
+        done_writes: Optional[Set[Tuple[str, str]]] = None,
     ) -> List[Tuple[ToolMessage, ToolExecutionRecord]]:
         """
         - Meta araç ve salt-okuma araçları "okuma" sayılır.
@@ -391,6 +417,7 @@ class SpecializedAgent:
           bakiyeyi görmeden izin oluşturamaz (prompt kuralı yerine kod kuralı).
         - Yalnızca okuma varsa paralel, yalnızca yazma varsa sıralı çalışır.
         Her tool_call için mutlaka bir ToolMessage döner (API bunu şart koşar).
+        done_writes verilirse: bu işte yapılmış yazmalar; aynısı tekrar istenirse çalıştırılmaz.
         """
         if not tool_calls:
             return []
@@ -439,7 +466,20 @@ class SpecializedAgent:
                 )
         else:
             for c in writes:
+                key = call_key(c.get("name", ""), c.get("args", {}) or {})
+                if done_writes is not None and key in done_writes:
+                    text = (f"ZATEN YAPILDI: {c.get('name')} bu argümanlarla bu görevde başarıyla çalıştı; "
+                            "tekrar çalıştırılmadı. Yalnızca kalan işlemleri yap.")
+                    logger.info(f" -- [{self.title} | Tekrar engellendi] {c.get('name')}({c.get('args')})")
+                    results_by_id[id(c)] = (
+                        ToolMessage(content=text, tool_call_id=c.get("id", "")),
+                        ToolExecutionRecord(tool_name=c.get("name", ""), status="duplicate",
+                                            args=c.get("args", {}) or {}, output=text),
+                    )
+                    continue
                 results_by_id[id(c)] = await run(c)
+                if done_writes is not None and results_by_id[id(c)][1].success:
+                    done_writes.add(key)
 
         # Modelin istediği sırayla döndür.
         return [results_by_id[id(c)] for c in tool_calls]
@@ -609,12 +649,17 @@ ZORUNLU YÜRÜTME KURALLARI:
         previous_results: str = "",
         previous_user_messages: Optional[List[str]] = None,
         cross_domain_fallback: bool = True,
+        partial_results: bool = False,
     ) -> AgentExecutionResult:
         """
         Tek bir alt isteği yürütür.
 
         cross_domain_fallback=False: ajanın kendi araç aramaları, kendi alanında aday varken
         başka alanın daha yüksek skorlu adaylarına geçmez (DomainToolRetriever.retrieve).
+
+        partial_results=True: sonuç araç adına göre değil çağrı başına değerlendirilir; bir kısmı
+        yapılmış iş PARTIAL_SUCCESS ile biter ve bu işte başarıyla yapılmış bir yazma aynı
+        argümanlarla ikinci kez çalıştırılmaz.
 
         tools verilirse (orchestrator retrieval'ı önceden yaptıysa) onları
         kullanır; verilmezse retriever ile kendi alanında arama yapar.
@@ -694,6 +739,7 @@ ZORUNLU YÜRÜTME KURALLARI:
         ]
 
         records: List[ToolExecutionRecord] = []
+        done_writes: Optional[Set[Tuple[str, str]]] = set() if partial_results else None
         nudged = False
 
         async def handle_special(call: dict) -> Tuple[ToolMessage, ToolExecutionRecord]:
@@ -807,6 +853,33 @@ ZORUNLU YÜRÜTME KURALLARI:
 
         def build(final_summary: str, forced_error: Optional[Tuple[str, str]] = None) -> AgentExecutionResult:
             real = [r for r in records if r.is_real_call]
+            if partial_results:
+                open_failures = unresolved_calls(real)
+                writes = [r for r in real if not self._is_read_only_tool(r.tool_name)]
+                # Yazma denendiyse sonucu yazmalar belirler; yardımcı bir okuma tek başına "kısmi" yapmaz.
+                failed_calls = [r for r in open_failures if r in writes] if writes else open_failures
+                asked = [dict(r.args) for r in records if r.status == "needs_info"]
+                wrote = any(r.success for r in writes)
+                # Yazma yoksa: aynı okuma birkaç kayıt için istendi ve yalnızca bir kısmı geldi.
+                read_some = not writes and bool(
+                    {r.tool_name for r in failed_calls} & {r.tool_name for r in real if r.success})
+                if (wrote and (failed_calls or asked or forced_error)) or read_some:
+                    why = ([f"{len(failed_calls)} çağrı yapılamadı"] if failed_calls else []) \
+                        + (["kullanıcıdan bilgi gerekiyor"] if asked else []) \
+                        + ([forced_error[1]] if forced_error else [])
+                    return _result(
+                        success=False, partial=True, output=final_summary,
+                        bound_tools=[t.name for t in current_tools],
+                        executed_tools=[r.tool_name for r in records if r.tool_name not in SPECIAL_TOOL_NAMES],
+                        successful_tools=[r.tool_name for r in real if r.success],
+                        failed_tools=[r.tool_name for r in failed_calls],
+                        deferred_tools=[r.tool_name for r in records if r.status == "deferred"],
+                        missing_info=asked, failed_calls=failed_calls,
+                        selected_tool_domains=sorted({TOOL_DOMAINS.get(t.name, "unknown") for t in current_tools}),
+                        execution_records=list(records),
+                        interrupted_by=forced_error[0] if forced_error else None,
+                        error_code=PARTIAL_CODE, error="Kısmen yapıldı: " + "; ".join(why),
+                    )
 
             # Son duruma göre değerlendir: bir araç önce hata verip sonra başarılı
             # olduysa çözülmüş sayılır. Yetkisiz (rejected) çağrılar sisteme
@@ -815,6 +888,9 @@ ZORUNLU YÜRÜTME KURALLARI:
             for r in real:
                 last_status[r.tool_name] = r.status
             unresolved = [n for n, s in last_status.items() if s != "ok"]
+            if partial_results:
+                # Yazma yapıldıysa (ve kısmi değilse) kalan hatalar yardımcı okumalardandır.
+                unresolved = [] if wrote else [r.tool_name for r in open_failures]
 
             successful = [r.tool_name for r in real if r.success]
             successful_write = any(not self._is_read_only_tool(n) for n in successful)
@@ -866,6 +942,7 @@ ZORUNLU YÜRÜTME KURALLARI:
                 execution_records=list(records),
                 error_code=code,
                 error=err,
+                failed_calls=failed_calls if partial_results else [],
             )
 
         try:
@@ -893,10 +970,12 @@ ZORUNLU YÜRÜTME KURALLARI:
                 logger.info(f" [{self.title} | Tur {step}] {len(ai_message.tool_calls)} araç çağrısı istendi...")
 
                 results = await self._execute_tool_calls(
-                    ai_message.tool_calls, allowed_tool_names, approval_callback, handle_special
+                    ai_message.tool_calls, allowed_tool_names, approval_callback, handle_special,
+                    done_writes=done_writes,
                 )
                 turn: List[ToolExecutionRecord] = []
                 for tool_message, record in results:
+                    record.turn = step
                     messages.append(tool_message)
                     records.append(record)
                     turn.append(record)
@@ -915,6 +994,32 @@ ZORUNLU YÜRÜTME KURALLARI:
         except Exception as exc:
             logger.exception(f" [{self.title}] Ajan yürütme hatası")
             return build("", ("AGENT_EXECUTION_ERROR", f"Ajan yürütme hatası: {exc}"))
+
+
+def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecord]:
+    """
+    Çağrı başına değerlendirme: sonunda başarıya ulaşmamış çağrılar (her kayıt için son deneme).
+    Başarısız bir çağrı şu durumlarda çözülmüştür:
+    - aynı argümanlarla sonra başarılı olduysa;
+    - model argümanı düzelttiyse: aynı aracın SONRAKİ bir yanıttaki, daha önce denenmemiş
+      argümanlarla başarılı çağrısı. Bir düzeltme yalnızca bir başarısız çağrıyı çözer.
+    """
+    last = {r.key: r for r in real}
+    first_turn: Dict[Tuple[str, str], int] = {}
+    for r in real:
+        first_turn.setdefault(r.key, r.turn)
+    used: Set[Tuple[str, str]] = set()
+    out: List[ToolExecutionRecord] = []
+    for r in last.values():
+        if r.success:
+            continue
+        fix = next((k for k, ok in last.items() if ok.success and k not in used and k[0] == r.tool_name
+                    and first_turn[k] > r.turn), None)
+        if fix is None:
+            out.append(r)
+        else:
+            used.add(fix)
+    return out
 
 
 def primary_tools_of(retrieval: ToolRetrievalResult, allowed: Optional[Set[str]] = None) -> Set[str]:
