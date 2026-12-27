@@ -49,6 +49,16 @@ class ProfileTests(unittest.TestCase):
         for key in PROFILES[DEFAULT_PROFILE]:
             self.assertEqual(getattr(default, key), getattr(named, key), key)
 
+    def test_every_profile_states_every_setting(self):
+        """Yazılmayan ayar kurucunun varsayılanını alır; varsayılan değişince o profil de sessizce değişir."""
+        keys = set(PROFILES[DEFAULT_PROFILE])
+        for name, options in PROFILES.items():
+            self.assertEqual(set(options), keys, name)
+
+    def test_partial_results_only_in_default_profile(self):
+        on = [name for name, options in PROFILES.items() if _orch(**options).partial_results]
+        self.assertEqual(on, [DEFAULT_PROFILE])
+
 
 class TodayTests(unittest.TestCase):
     """Gün adı kodda hesaplanır; planlayıcı, yanıt sentezi ve sohbet yanıtı bugünü görür."""

@@ -315,7 +315,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--only", default=None,
                         help="konuşma seçimi: harf (a,g), sıra numarası (1,7) veya addaki bir metin")
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="orkestratör ayarları: eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--reroute-margin", default=None,
                         help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
     parser.add_argument("--no-tool-recovery", default=None,

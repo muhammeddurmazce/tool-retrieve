@@ -3,7 +3,7 @@ Kısmi başarı ölçümü: bir iş birkaç kayıt içerdiğinde ve bir kısmı 
 
 Araçlar normalde hiç hata vermediği için diğer eval'ler bu durumu görmez. Burada seçilen bir
 kayıt için araca bilerek hata verdirilir (kalıcı ya da ilk N denemede) ve iki profil aynı
-senaryolarda karşılaştırılır: yeni (şu anki davranış) ve kismi (partial_results=True).
+senaryolarda karşılaştırılır: yeni (partial_results=False) ve kismi (varsayılan, partial_results=True).
 
 Bir koşu şu üçü doğruysa geçer. Ölçütler kullanıcının gördüğü sonuca bakar, profilin iç durum
 adlarına değil; bu yüzden iki profil için de aynıdır:

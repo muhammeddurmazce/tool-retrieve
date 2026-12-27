@@ -618,8 +618,10 @@ LENIENT_USER_CONTEXTS = ("mixed", "full")
 
 
 async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None,
-              user_context: str = "mixed", profile: str = "yeni") -> bool:
-    from assistant import PROFILES, AssistantOrchestrator
+              user_context: str = "mixed", profile: Optional[str] = None) -> bool:
+    from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
+
+    profile = profile or DEFAULT_PROFILE
 
     items = _dev_set() + _heldout_set() if set_name == "all" else SETS[set_name]()
     if queries:
@@ -712,7 +714,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="orkestratör ayarları: eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--show-all", action="store_true", help="Doğru planların ayrıntısını da göster")

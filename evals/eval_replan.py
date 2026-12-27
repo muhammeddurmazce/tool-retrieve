@@ -118,7 +118,7 @@ async def run_one(sc: dict, mode: str, opts: dict, clean: bool, task_index: int)
 async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="'Uygun araç yok' sonrası toparlanma ölçümü")
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="orkestratör ayarları: eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--modes", default=None,
                         help=f"virgülle ayrılmış: {', '.join(NO_TOOL_RECOVERY_MODES)}; verilmezse profildeki mod")
     parser.add_argument("--clean", action="store_true", help="enjeksiyon yapma; normal senaryo kontrolü")

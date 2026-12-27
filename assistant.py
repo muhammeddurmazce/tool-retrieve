@@ -183,18 +183,22 @@ SEARCH_SOURCES = ("both", "instruction", "planner")
 
 # Karşılaştırmalı ölçüm için hazır ayarlar (eval betiklerinde --profile).
 #   eski:  planlayıcının yükü azaltılmadan önceki davranış.
-#   yeni:  varsayılan ayarlar.
+#   yeni:  kısmi sonuç takibinden önceki varsayılan; sonuç araç adına göre başarılı/başarısızdır.
 #   yalin: yeni + planlayıcıdan arama ifadesi istenmez (search_queries kalkarsa ne olur?).
-#   kismi: yeni + sonuç çağrı başına tutulur, "kısmen yapıldı" durumu vardır (partial_results).
+#   kismi: varsayılan. yeni + sonuç çağrı başına tutulur, "kısmen yapıldı" durumu vardır.
+# partial_results her profilde açıkça yazılır: yazılmazsa kurucunun varsayılanı (True) geçerli olur
+# ve o profil sessizce kismi gibi davranır.
 PROFILES: Dict[str, Dict[str, Any]] = {
-    "eski": dict(pending_mode="planner", search_source="planner", no_tool_recovery="replan", domain_min_score=True),
-    "yeni": dict(pending_mode="ledger", search_source="both", no_tool_recovery="reassign", domain_min_score=False),
+    "eski": dict(pending_mode="planner", search_source="planner", no_tool_recovery="replan", domain_min_score=True,
+                 partial_results=False),
+    "yeni": dict(pending_mode="ledger", search_source="both", no_tool_recovery="reassign", domain_min_score=False,
+                 partial_results=False),
     "yalin": dict(pending_mode="ledger", search_source="instruction", no_tool_recovery="reassign",
-                  domain_min_score=False),
+                  domain_min_score=False, partial_results=False),
     "kismi": dict(pending_mode="ledger", search_source="both", no_tool_recovery="reassign", domain_min_score=False,
                   partial_results=True),
 }
-DEFAULT_PROFILE = "yeni"
+DEFAULT_PROFILE = "kismi"
 NO_TOOL_RECOVERY_MODES = ("reassign", "replan", "global", "off")
 # Ajanın hiç gerçek araç çalıştırmadan "bu işi yapamam" dediği sonuç kodları.
 NO_TOOL_CODES = {"NO_TOOL_EXECUTED", "TOOL_NOT_AVAILABLE", "NO_SUITABLE_TOOL"}
@@ -292,7 +296,7 @@ class AssistantOrchestrator:
         domain_min_score: bool = False,
         search_source: str = "both",
         pending_mode: str = "ledger",
-        partial_results: bool = False,
+        partial_results: bool = True,
     ):
         self.retriever = retriever or DomainToolRetriever()
         self.agents = agents or build_agent_registry()
@@ -370,8 +374,8 @@ class AssistantOrchestrator:
             raise ValueError(f"pending_mode şunlardan biri olmalı: {PENDING_MODES}")
         self.pending_mode = pending_mode
         # partial_results: bir alt istek birden fazla kayıt yapıp yalnızca bir kısmını başardığında
-        #   False (varsayılan): sonuç araç adına göre tek bir başarılı/başarısız değeridir.
-        #   True:  "kısmen yapıldı" ayrı bir sonuçtur: yapılanlar ve yapılamayanlar yanıta, bağlı
+        #   False: sonuç araç adına göre tek bir başarılı/başarısız değeridir.
+        #   True (varsayılan): "kısmen yapıldı" ayrı bir sonuçtur: yapılanlar ve yapılamayanlar yanıta, bağlı
         #          işlemlere ve sohbet kaydına ayrı ayrı gider.
         self.partial_results = partial_results
         if no_tool_recovery not in NO_TOOL_RECOVERY_MODES:

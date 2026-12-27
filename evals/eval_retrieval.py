@@ -1383,7 +1383,7 @@ async def compare_selection(
     show_all: bool,
     domain_source: str = "planner",
     user_context: str = "mixed",
-    profile: str = "yeni",
+    profile: Optional[str] = None,
 ) -> List[dict]:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1420,12 +1420,13 @@ async def compare_selection(
       alt istek etikete bakılarak (beklenen aracı adaylarında bulunduran) seçilir.
     """
     import time
-    from assistant import AGENT_DOMAINS, PROFILES, AssistantOrchestrator
+    from assistant import AGENT_DOMAINS, DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
     from specialized_agent import build_agent_registry
     from tools_pool import READ_ONLY_TOOLS
 
     if domain_source not in {"planner", "label"}:
         raise ValueError("domain_source 'planner' veya 'label' olmalı")
+    profile = profile or DEFAULT_PROFILE
 
     retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
     agents = build_agent_registry()
@@ -2003,7 +2004,7 @@ async def run_scenarios(
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
     user_context: str = "mixed",
-    profile: str = "yeni",
+    profile: Optional[str] = None,
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -2012,7 +2013,9 @@ async def run_scenarios(
     (all_diagnostics=True ile hepsinde).
     """
     import time
-    from assistant import PROFILES, AssistantOrchestrator
+    from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
+
+    profile = profile or DEFAULT_PROFILE
 
     orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context, **PROFILES[profile])
     print(f"Profil: {profile}")
@@ -2100,7 +2103,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="--scenarios ve --compare-selection: orkestratör ayarları, eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="--scenarios ve --compare-selection: orkestratör ayarları, eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--with-reranker", action="store_true")
     parser.add_argument("--scenarios", action="store_true")
     parser.add_argument("--show-misses", action="store_true")
