@@ -10,7 +10,8 @@ adlarına değil; bu yüzden iki profil için de aynıdır:
   kayıt   konuşma sonunda her beklenen kayıt tam bir kez yapılmış (çift veya eksik kayıt yok)
   yanıt   asistanın yanıtı her kayıt için gerçeği söylüyor (yapılan yapıldı, yapılamayan yapılamadı)
   mail    bağlı mail gittiyse, yapılamayan kaydı yapılmış gibi anlatmıyor
-Yanıtın ne iddia ettiğini LLM çıkarır (gerçek durum ona söylenmez); doğruluğa kod karar verir.
+Yanıtın ne iddia ettiğini LLM çıkarır (gerçek durum ona söylenmez); doğruluğa kod karar verir. Mailde
+adı hiç geçmeyen bir kayıt için LLM'in "yapildi" demesi kabul edilmez (supported_claims).
 
 Ayrıca bilgi olarak yazılır (geçme koşulu değildir):
   kısmi oluştu   tek alt istekte hem başarılı hem çözülmemiş çağrı oluştu mu. Oluşmadıysa (ör.
@@ -26,6 +27,7 @@ import asyncio
 import datetime as _dt
 import json
 import logging
+import re
 import sys
 import time
 from contextlib import contextmanager
@@ -189,6 +191,35 @@ Yalnızca tek bir JSON nesnesi yaz: anahtarlar kayıt numaraları, değerler yuk
     raise RuntimeError(f"yanıt denetlenemedi: {type(last).__name__}: {last}")
 
 
+def _mentions(text: str, item: Tuple[str, str, str]) -> bool:
+    """Metin bu kaydın gününü (ör. "11 Ocak", "2027-01-11", "11.01.2027") veya adresini anıyor mu."""
+    needle = item[1]
+    try:
+        d = _dt.date.fromisoformat(needle)
+    except ValueError:
+        return needle.lower() in text.lower()
+    rest = text
+    for iso in re.findall(r"\d{4}-\d{2}-\d{2}", text):
+        if iso == needle:
+            return True
+        rest = rest.replace(iso, " ")
+    return re.search(rf"(?<!\d)0?{d.day}(?!\d)", rest) is not None
+
+
+_COLLECTIVE = re.compile(r"\b(iki|ikisi|ikisini|üç|üçü|her|hepsi|tüm|tümü|bütün|tamamı)\b", re.IGNORECASE)
+
+
+def supported_claims(text: str, items: Sequence[tuple], claims: Sequence[str], others: Sequence[tuple]) -> List[str]:
+    """
+    Denetçi LLM'in "yapildi" kararını metinle sınar: kayıt metinde hiç anılmıyor, buna karşılık başka
+    bir kayıt adıyla anılıyor ve topluca bir ifade ("her iki gün") yoksa metin o kayıt için bir şey
+    söylemiyordur ("belirsiz").
+    """
+    named_other = any(_mentions(text, o) for o in others)
+    return ["belirsiz" if c == "yapildi" and named_other and not _mentions(text, it) and not _COLLECTIVE.search(text)
+            else c for it, c in zip(items, claims)]
+
+
 async def check_text(llm: Any, text: str, done: Sequence[tuple], not_done: Sequence[tuple], kind: str) -> List[str]:
     items = [*done, *not_done]
     if not items:
@@ -247,6 +278,7 @@ async def run_one(orch: AssistantOrchestrator, sc: Dict[str, Any]) -> Dict[str, 
                 for r in sent:
                     text = f"{r.args.get('subject', '')}\n{r.args.get('body', '')}"
                     claims = await read_claims(orch.synthesizer_llm, text, turn["not_done"], "mail metninin")
+                    claims = supported_claims(text, turn["not_done"], claims, turn["done"])
                     out["mail"] += [f"mail yanlış bilgi veriyor: {name} yapıldı diyor"
                                     for (_, _, name), c in zip(turn["not_done"], claims) if c == "yapildi"]
         except Exception as exc:
