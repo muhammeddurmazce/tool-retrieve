@@ -5,10 +5,10 @@ Yalnızca planlayıcı (mesaj başına 1 LLM çağrısı) ve her alt isteğin ar
 (embedding) çalışır; ajanlar ve araçlar ÇALIŞMAZ.
 
 Kullanım:
-    python eval_planner.py                     # dev seti
-    python eval_planner.py --set heldout       # hiç bakılmamış set
-    python eval_planner.py --set all --repeat 3
-    python eval_planner.py --show-all          # doğru mesajların ayrıntısı da
+    python evals/eval_planner.py                     # dev seti
+    python evals/eval_planner.py --set heldout       # hiç bakılmamış set
+    python evals/eval_planner.py --set all --repeat 3
+    python evals/eval_planner.py --show-all          # doğru mesajların ayrıntısı da
 
 Ölçülenler (mesaj başına):
   - eksik işlem     : beklenen bir işlem için alt istek yok
@@ -48,9 +48,13 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from statistics import mean
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import re
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import llm_trace
 from run_log import note, run_saved
@@ -614,8 +618,10 @@ LENIENT_USER_CONTEXTS = ("mixed", "full")
 
 
 async def run(set_name: str, repeat: int, show_all: bool, queries: Optional[str] = None,
-              user_context: str = "mixed", profile: str = "yeni") -> bool:
-    from assistant import PROFILES, AssistantOrchestrator
+              user_context: str = "mixed", profile: Optional[str] = None) -> bool:
+    from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
+
+    profile = profile or DEFAULT_PROFILE
 
     items = _dev_set() + _heldout_set() if set_name == "all" else SETS[set_name]()
     if queries:
@@ -708,7 +714,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="orkestratör ayarları: eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--set", choices=["dev", "heldout", "all"], default="dev")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--show-all", action="store_true", help="Doğru planların ayrıntısını da göster")

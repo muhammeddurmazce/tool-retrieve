@@ -75,6 +75,17 @@ class DoneAction:
     outputs: List[str]                                 # ham araç çıktıları (kesilmeden saklanır)
     quotes: List[str] = field(default_factory=list)   # kullanıcının bu işle ilgili sözleri
     ref: str = ""                                      # planlayıcının atıf kimliği (Y1, Y2 ...)
+    failed: List[str] = field(default_factory=list)    # kısmen yapılmış işte yapılamayan çağrılar
+    # Kısmen yapılmış işin kalanı sonraki turda kimliğiyle istenirse iş buradan sürdürülür.
+    agent_id: str = ""
+    search_queries: List[str] = field(default_factory=list)
+
+    def failed_lines(self) -> List[str]:
+        return [f"YAPILAMADI: {f}" for f in self.failed]
+
+    def result_lines(self) -> List[str]:
+        """Ajana verilen sonuç: ham çıktılar ve (varsa) yapılamayanlar."""
+        return [*(self.outputs or ["-"]), *self.failed_lines()]
 
 
 @dataclass
@@ -141,12 +152,14 @@ class ConversationState:
         for res in run.results:
             task = plan_tasks.get(res.task_id)
             quotes = list(task.user_quotes) if task else []
-            if res.success:
+            if res.success or res.partial:      # kısmen yapılan işin yapılmış kısmı da kaydedilir
                 self.done_count += 1
                 done.append(DoneAction(res.task_instruction, res.verified_outputs(), quotes,
-                                       ref=f"Y{self.done_count}"))
+                                       ref=f"Y{self.done_count}", failed=res.failed_lines() if res.partial else [],
+                                       agent_id=res.agent_id,
+                                       search_queries=list(task.search_queries) if task else []))
                 done_ref[res.task_id] = done[-1].ref
-            elif res.error_code in PENDING_CODES:
+            if res.error_code in PENDING_CODES or (res.partial and res.missing_info):
                 deps = task.depends_on if task else []
                 if keep_pending:
                     # Saklanan alıntılar sonraki turda kullanıcının sözü sayılır; planlayıcının
@@ -155,7 +168,7 @@ class ConversationState:
                 pending.append(PendingAction(
                     instruction=res.task_instruction,
                     agent_id=res.agent_id,
-                    status=res.error_code or "",
+                    status="NEEDS_USER_INPUT" if res.partial else res.error_code or "",
                     condition=res.condition,
                     questions=[m.get("question", "") for m in res.missing_info],
                     missing=[x for m in res.missing_info for x in m.get("missing", [])],
@@ -210,7 +223,8 @@ class ConversationState:
                 continue
             p.waits_for_refs = [pending_by_task[d].ref for d in task.depends_on if d in pending_by_task]
             p.done_refs = list(dict.fromkeys(
-                [*task.context_refs, *(done_ref[d] for d in task.depends_on if d in done_ref)]))
+                [*task.context_refs, *(done_ref[d] for d in task.depends_on if d in done_ref),
+                 *([done_ref[tid]] if tid in done_ref else [])]))      # kısmen yapılan işin yapılmış kısmı
 
         kept: List[PendingAction] = []
         for old in self.open_pending:
@@ -255,7 +269,9 @@ class ConversationState:
             for d in done:
                 outs = " | ".join(_clip(o, MAX_OUTPUT_CHARS) for o in d.outputs) or "-"
                 said = f" (kullanıcının sözleri: {_quotes_text(d.quotes)})" if d.quotes else ""
-                parts.append(f"- [{d.ref}] {d.instruction}{said} => {outs}")
+                parts.append(f"- [{d.ref}] {d.instruction}{said} => {outs}"
+                             + (f" | YAPILAMADI: {' | '.join(_clip(f, MAX_OUTPUT_CHARS) for f in d.failed)}"
+                                if d.failed else ""))
             parts.append("</yapilmis_islemler>")
 
         if self.pending:

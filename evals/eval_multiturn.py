@@ -25,12 +25,12 @@ Konuşma sonunda:
 Senaryo metinleri eval setlerinde ve prompt'larda geçmez (check_leakage.py bu dosyayı
 da tarar). Tarihler çalıştırma gününe göredir.
 
-    python eval_multiturn.py                 # tüm konuşmalar
-    python eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
-    python eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
-    python eval_multiturn.py --profile eski         # planlayıcının yükü azaltılmadan önceki davranış
-    python eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
-    python eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
+    python evals/eval_multiturn.py                 # tüm konuşmalar
+    python evals/eval_multiturn.py --repeat 3      # her konuşma 3 kez, özet tablo
+    python evals/eval_multiturn.py --only a,g      # harf, sıra numarası veya addaki bir metin
+    python evals/eval_multiturn.py --profile eski         # planlayıcının yükü azaltılmadan önceki davranış
+    python evals/eval_multiturn.py --reroute-margin off   # skor yönlendirmesi kapalı
+    python evals/eval_multiturn.py --domain-fallback      # alan taşıma açık (eski davranış)
 """
 
 import argparse
@@ -39,7 +39,11 @@ import datetime as _dt
 import logging
 import sys
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
 from conversation import MAX_CONTEXT_TURNS, ConversationState
@@ -61,6 +65,7 @@ def _future_span(days_ahead: int, length_days: int) -> Tuple[str, str]:
 
 
 _A_START, _A_END = _future_span(35, 4)
+_J_FIRST, _J_SECOND = _future_span(14, 2)
 
 CONVERSATIONS = [
     {
@@ -170,6 +175,16 @@ CONVERSATIONS = [
         ],
         "totals": {"get_performance_review": 1, "send_email": 2, "get_cafeteria_menu": 1},
     },
+    {
+        # Aynı işlem iki alt isteğe bölünürse iki ajan da iki günü birden yazar (4 kayıt).
+        "name": "j) Tek cümlede iki gün -> tam iki kayıt",
+        "turns": [
+            {"query": f"{_J_FIRST} ve {_J_SECOND} günlerinde evden çalışacağım, ikisini de sisteme gir.",
+             "run": {"request_remote_work"},
+             "arg_contains": [("request_remote_work", _J_FIRST), ("request_remote_work", _J_SECOND)]},
+        ],
+        "totals": {"request_remote_work": 2},
+    },
 ]
 
 
@@ -186,8 +201,8 @@ def check_turn(spec: dict, run, state: ConversationState) -> Tuple[List[str], Li
 
     if run.plan is None:
         problems.append("plan oluşturulamadı (altyapı)")
-    infra = [f"{res.task_id}={res.error_code}" for res in run.results
-             if not res.success and res.error_code in INFRA_ERROR_CODES]
+    infra = [f"{res.task_id}={res.interrupted_by or res.error_code}" for res in run.results
+             if not res.success and (res.interrupted_by or res.error_code) in INFRA_ERROR_CODES]
     if infra:
         problems.append(f"altyapı hatası: {infra}")
 
@@ -300,7 +315,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--only", default=None,
                         help="konuşma seçimi: harf (a,g), sıra numarası (1,7) veya addaki bir metin")
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="orkestratör ayarları: eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="orkestratör ayarları: eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--reroute-margin", default=None,
                         help="skor yönlendirmesi eşiği: sayı veya 'off'; verilmezse orkestratörün varsayılanı")
     parser.add_argument("--no-tool-recovery", default=None,

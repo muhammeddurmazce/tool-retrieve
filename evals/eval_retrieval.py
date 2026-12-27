@@ -2,20 +2,20 @@
 Tool RAG değerlendirme ve eşik kalibrasyonu.
 
 Kullanım:
-    python eval_retrieval.py                  # yalnızca retrieval (LLM çağrısı yok)
-    python eval_retrieval.py --with-reranker  # + reranker ile nihai seçim doğruluğu
-    python eval_retrieval.py --with-reranker --only-llm   # yalnızca LLM'e giden sorgular
-    python eval_retrieval.py --scenarios      # senaryoları uçtan uca doğrula
-    python eval_retrieval.py --scenarios --repeat 5        # her senaryoyu 5 kez, özet tablo
-    python eval_retrieval.py --scenarios --only 5,8        # yalnızca 5. ve 8. senaryo
-    python eval_retrieval.py --set heldout                 # hiç bakılmamış set
-    python eval_retrieval.py --set heldout --with-reranker --only-llm
-    python eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
-    python eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
-    python eval_retrieval.py --scenarios --user-context quote # ajan yalnızca alıntıları görür
-    python eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
-    python eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
-    python eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
+    python evals/eval_retrieval.py                  # yalnızca retrieval (LLM çağrısı yok)
+    python evals/eval_retrieval.py --with-reranker  # + reranker ile nihai seçim doğruluğu
+    python evals/eval_retrieval.py --with-reranker --only-llm   # yalnızca LLM'e giden sorgular
+    python evals/eval_retrieval.py --scenarios      # senaryoları uçtan uca doğrula
+    python evals/eval_retrieval.py --scenarios --repeat 5        # her senaryoyu 5 kez, özet tablo
+    python evals/eval_retrieval.py --scenarios --only 5,8        # yalnızca 5. ve 8. senaryo
+    python evals/eval_retrieval.py --set heldout                 # hiç bakılmamış set
+    python evals/eval_retrieval.py --set heldout --with-reranker --only-llm
+    python evals/eval_retrieval.py --set heldout --compare-selection    # reranker vs agent, alan planlayıcıdan
+    python evals/eval_retrieval.py --compare-selection --domain-source label   # doğru alan verildiğinde (üst sınır)
+    python evals/eval_retrieval.py --scenarios --user-context quote # ajan yalnızca alıntıları görür
+    python evals/eval_retrieval.py --scenarios --user-context full  # ajan alıntı yerine tüm mesajı görür
+    python evals/eval_retrieval.py --scenarios --user-context none  # ajan yalnızca talimatı görür
+    python evals/eval_retrieval.py --show-misses    # yanlış sıralanan sorguları listele
 
 Etiketli seti büyüttükçe (hedef: 100-150 sorgu) sonuçlar güvenilir hale gelir.
 Sorguları araçların örnek cümlelerinden FARKLI yaz; aynı cümleleri koymak
@@ -30,7 +30,11 @@ import re
 import sys
 from dataclasses import dataclass
 from statistics import mean
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# Betik "python evals/..." ile çalışır; kök klasördeki modüller (assistant, retriever ...) bulunsun.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from retriever import DEFAULT_AGENT_TOP_K, DomainToolRetriever, ToolSearchHit
 import llm_trace
@@ -1379,7 +1383,7 @@ async def compare_selection(
     show_all: bool,
     domain_source: str = "planner",
     user_context: str = "mixed",
-    profile: str = "yeni",
+    profile: Optional[str] = None,
 ) -> List[dict]:
     """
     Aynı sorguları iki akıştan geçirir ve ajanın NE YAPMAK İSTEDİĞİNİ karşılaştırır:
@@ -1416,12 +1420,13 @@ async def compare_selection(
       alt istek etikete bakılarak (beklenen aracı adaylarında bulunduran) seçilir.
     """
     import time
-    from assistant import AGENT_DOMAINS, PROFILES, AssistantOrchestrator
+    from assistant import AGENT_DOMAINS, DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
     from specialized_agent import build_agent_registry
     from tools_pool import READ_ONLY_TOOLS
 
     if domain_source not in {"planner", "label"}:
         raise ValueError("domain_source 'planner' veya 'label' olmalı")
+    profile = profile or DEFAULT_PROFILE
 
     retriever = DomainToolRetriever(selection_mode="reranker", agent_top_k=top_k)
     agents = build_agent_registry()
@@ -1895,8 +1900,8 @@ def check_scenario(sc: dict, run) -> Tuple[List[str], List[str]]:
 
     if run.plan is None:
         problems.append("plan oluşturulamadı")
-    infra = [f"{res.task_id}={res.error_code}" for res in run.results
-             if not res.success and res.error_code in INFRA_ERROR_CODES]
+    infra = [f"{res.task_id}={res.interrupted_by or res.error_code}" for res in run.results
+             if not res.success and (res.interrupted_by or res.error_code) in INFRA_ERROR_CODES]
     if infra:
         problems.append(f"altyapı hatası: {infra}")
 
@@ -1999,7 +2004,7 @@ async def run_scenarios(
     name_filter: Optional[str] = None,
     all_diagnostics: bool = False,
     user_context: str = "mixed",
-    profile: str = "yeni",
+    profile: Optional[str] = None,
 ) -> bool:
     """
     Senaryoları repeat kez çalıştırır. Model her seferinde aynı kararı
@@ -2008,7 +2013,9 @@ async def run_scenarios(
     (all_diagnostics=True ile hepsinde).
     """
     import time
-    from assistant import PROFILES, AssistantOrchestrator
+    from assistant import DEFAULT_PROFILE, PROFILES, AssistantOrchestrator
+
+    profile = profile or DEFAULT_PROFILE
 
     orchestrator = orchestrator or AssistantOrchestrator(user_context=user_context, **PROFILES[profile])
     print(f"Profil: {profile}")
@@ -2096,7 +2103,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="--scenarios ve --compare-selection: orkestratör ayarları, eski, yeni (varsayılan) veya yalin; bkz. assistant.PROFILES")
+                        help="--scenarios ve --compare-selection: orkestratör ayarları, eski, yeni, yalin veya kismi (varsayılan); bkz. assistant.PROFILES")
     parser.add_argument("--with-reranker", action="store_true")
     parser.add_argument("--scenarios", action="store_true")
     parser.add_argument("--show-misses", action="store_true")

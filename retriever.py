@@ -20,7 +20,7 @@ Akış (alt sorgu başına):
 
 Skorlar kosinüs benzerliğidir (InMemoryVectorStore ile aynı), bu yüzden
 önceki min_score / margin değerleri anlamını korur. Yine de eşikler
-eval_retrieval.py ile kalibre edilmelidir.
+evals/eval_retrieval.py ile kalibre edilmelidir.
 """
 
 import asyncio
