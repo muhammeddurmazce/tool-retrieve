@@ -76,10 +76,16 @@ class DoneAction:
     quotes: List[str] = field(default_factory=list)   # kullanıcının bu işle ilgili sözleri
     ref: str = ""                                      # planlayıcının atıf kimliği (Y1, Y2 ...)
     failed: List[str] = field(default_factory=list)    # kısmen yapılmış işte yapılamayan çağrılar
+    # Kısmen yapılmış işin kalanı sonraki turda kimliğiyle istenirse iş buradan sürdürülür.
+    agent_id: str = ""
+    search_queries: List[str] = field(default_factory=list)
+
+    def failed_lines(self) -> List[str]:
+        return [f"YAPILAMADI: {f}" for f in self.failed]
 
     def result_lines(self) -> List[str]:
         """Ajana verilen sonuç: ham çıktılar ve (varsa) yapılamayanlar."""
-        return [*(self.outputs or ["-"]), *(f"YAPILAMADI: {f}" for f in self.failed)]
+        return [*(self.outputs or ["-"]), *self.failed_lines()]
 
 
 @dataclass
@@ -149,7 +155,9 @@ class ConversationState:
             if res.success or res.partial:      # kısmen yapılan işin yapılmış kısmı da kaydedilir
                 self.done_count += 1
                 done.append(DoneAction(res.task_instruction, res.verified_outputs(), quotes,
-                                       ref=f"Y{self.done_count}", failed=res.failed_lines() if res.partial else []))
+                                       ref=f"Y{self.done_count}", failed=res.failed_lines() if res.partial else [],
+                                       agent_id=res.agent_id,
+                                       search_queries=list(task.search_queries) if task else []))
                 done_ref[res.task_id] = done[-1].ref
             if res.error_code in PENDING_CODES or (res.partial and res.missing_info):
                 deps = task.depends_on if task else []

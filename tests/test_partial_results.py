@@ -164,6 +164,91 @@ class PartialResultTests(unittest.TestCase):
         self.assertIn(D2, text)
         self.assertEqual(AssistantOrchestrator.status_label(half), "KISMEN YAPILDI")
 
+    # ---- planlayıcı kısmen yapılmış işin kimliğini (Y) pending_ref'e yazdığında
+
+    def resolve(self, state, text, *tasks, cancelled=()):
+        orch = AssistantOrchestrator.__new__(AssistantOrchestrator)
+        orch.user_context, orch.partial_results = "mixed", True
+        return orch, orch.apply_pending(AssistantPlan(
+            needs_agents=True, tasks=list(tasks), cancelled_pending=list(cancelled)), state, text)
+
+    def test_done_ref_in_pending_ref_resumes_partial_work(self):
+        text = "Giremediğin günü bir daha dener misin?"
+        state = self.record(self.run_agent(_LLM([day(D1), day(D2)]), fail=[D1]))
+        orch, plan = self.resolve(state, text, AgentTaskPlan(task_id="t", pending_ref="Y1", user_quotes=[text]))
+        t = plan.tasks[0]
+        self.assertEqual((t.agent_id, t.task_instruction, t.pending_ref, t.context_refs, t.user_quotes),
+                         ("hr_agent", "Talep gir.", "", ["Y1"], [text]))
+        self.assertEqual(plan._unresolved, [])
+        done, failed = orch.user_context_for(t, text, conversation=state).previous_results
+        self.assertIn(D2, done)
+        self.assertIn("tekrar yapma", done)
+        self.assertIn("YAPILAMADI", failed)
+        self.assertIn(D1, failed)
+        self.assertNotIn("tekrar yapma", failed)
+
+    def test_partial_work_is_resumed_once(self):
+        state = self.record(self.run_agent(_LLM([day(D1), day(D2)]), fail=[D1]))
+        _, plan = self.resolve(state, "a b", AgentTaskPlan(task_id="t1", pending_ref="Y1", user_quotes=["a"]),
+                               AgentTaskPlan(task_id="t2", pending_ref="Y1", user_quotes=["b"]),
+                               AgentTaskPlan(task_id="t3", agent_id="mail_agent", task_instruction="Mail at.",
+                                             depends_on=["t2"]))
+        self.assertEqual([t.task_id for t in plan.tasks], ["t1", "t3"])
+        self.assertEqual(plan.tasks[0].user_quotes, ["a", "b"])
+        self.assertEqual(plan.tasks[1].depends_on, ["t1"])
+
+    def test_new_request_citing_partial_work_is_not_a_resume(self):
+        text = "13'ünü de gir"
+        state = self.record(self.run_agent(_LLM([day(D1), day(D2)]), fail=[D1]))
+        orch, plan = self.resolve(state, text, AgentTaskPlan(
+            task_id="t", agent_id="hr_agent", task_instruction="Talep gir.", user_quotes=[text], context_refs=["Y1"]))
+        lines = orch.user_context_for(plan.tasks[0], text, conversation=state).previous_results
+        self.assertFalse(any("tekrar yapma" in x for x in lines))
+
+    def test_partial_work_waiting_for_info_uses_its_pending_record(self):
+        res = self.run_agent(_LLM([mail("a@ornek.com"), mail("Can Er")]), tools=("send_email",), agent="mail_agent")
+        state = self.record(res, "mail_agent")
+        task = AgentTaskPlan(task_id="t", pending_ref="Y1", user_quotes=["can@ornek.com"])
+        self.assertEqual(self.resolve(state, "can@ornek.com", task)[1].tasks[0].pending_ref, "B1")
+        self.assertEqual(self.resolve(state, "vazgeçtim", task, cancelled=["B1"])[1].tasks, [])
+
+    def test_completed_work_is_not_rerun(self):
+        state = self.record(self.run_agent(_LLM([day(D1), day(D2)])))
+        _, plan = self.resolve(state, "tekrar", AgentTaskPlan(task_id="t", pending_ref="Y1", user_quotes=["tekrar"]))
+        self.assertEqual((plan.tasks, plan._unresolved), ([], ["tekrar"]))
+        _, plan = self.resolve(state, "13", AgentTaskPlan(
+            task_id="t", pending_ref="Y1", agent_id="hr_agent", task_instruction="Yeni talep gir.", user_quotes=["13"]))
+        self.assertEqual((plan.tasks[0].task_instruction, plan.tasks[0].context_refs, plan._unresolved),
+                         ("Yeni talep gir.", ["Y1"], []))
+
+    def test_unresolved_request_is_reported_not_promised(self):
+        state = self.record(self.run_agent(_LLM([day(D1)])))
+        orch = AssistantOrchestrator.__new__(AssistantOrchestrator)
+        orch.pending_mode, orch.partial_results = "ledger", True
+
+        async def plan_tasks(*_a, **_k):
+            return AssistantPlan(needs_agents=True, tasks=[
+                AgentTaskPlan(task_id="t", pending_ref="B9", user_quotes=["şunu yap"])])
+
+        orch._plan_tasks = plan_tasks
+        orch.synthesizer_llm = None       # sohbet yanıtı LLM'i çağrılırsa test patlasın
+        run = asyncio.run(orch._handle("şunu yap", state))
+        self.assertIn("hiçbir işlem yapmadım", run.response)
+        self.assertEqual(run.results, [])
+
+    def test_unresolved_request_is_mentioned_next_to_done_work(self):
+        state = self.record(self.run_agent(_LLM([day(D1)])))
+        _, plan = self.resolve(state, "x", AgentTaskPlan(task_id="t", pending_ref="B9", user_quotes=["şunu yap"]),
+                               AgentTaskPlan(task_id="t2", agent_id="mail_agent", task_instruction="Mail at."))
+        self.assertEqual(len(plan.tasks), 1)
+        block = AssistantOrchestrator._open_pending_block(plan, state)
+        self.assertIn("şunu yap", block)
+        self.assertIn("YAPILMADILAR", block)
+
+    def test_plan_schema_has_no_internal_fields(self):
+        self.assertNotIn("_unresolved", str(AssistantPlan.model_json_schema()))
+        self.assertNotIn("_resumes", str(AssistantPlan.model_json_schema()))
+
 
 if __name__ == "__main__":
     unittest.main()
