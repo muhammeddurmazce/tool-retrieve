@@ -100,7 +100,7 @@ def no_suitable_tool(reason: str) -> str:
 
 @tool
 def ask_user_for_missing_info(missing: List[str], question: str) -> str:
-    """İşi yapan araç bağlı ama çağırmak için gereken OLGUSAL bir değer (tarih, saat, alıcı, e-posta adresi veya kimliği, plaka, tutar, IBAN, oda adı, konum, kullanıcı adı, kayıt numarası vb.) görevde, kullanıcının mesajında veya önceki adımların verisinde yoksa bunu çağır. 'missing' eksik değerlerin kısa adlarıdır (ör. ["tarih", "oda adı"]); 'question' Asistan'ın kullanıcıya soracağı tek, kısa ve net Türkçe sorudur. Değeri tahmin edip aracı çağırmak yerine bunu kullan. Serbest metinler (e-posta gövdesi, ofis dışı mesajı, açıklama, gerekçe) için ÇAĞIRMA; onları kendin yaz. 'yarın', 'salı', 'bu ay' gibi çözebildiğin göreli tarihler için de çağırma."""
+    """İşi yapan araç bağlı ama çağırmak için gereken OLGUSAL bir değer (tarih, saat, alıcı, e-posta adresi veya kimliği, plaka, tutar, IBAN, oda adı, konum, kullanıcı adı, kayıt numarası vb.) görevde, kullanıcının mesajında veya önceki adımların verisinde yoksa bunu çağır. 'missing' eksik değerlerin kısa adlarıdır (ör. ["tarih", "oda adı"]); 'question' Asistan'ın kullanıcıya soracağı tek, kısa ve net Türkçe sorudur. Değeri tahmin edip aracı çağırmak yerine bunu kullan. Serbest metinler (e-posta gövdesi, ofis dışı mesajı, açıklama, gerekçe) için ÇAĞIRMA; onları kendin yaz. 'yarın', 'salı', 'bu ay' gibi çözebildiğin göreli tarihler ve yalnızca yılı söylenmemiş tarihler (ör. '7 Mart') için de çağırma."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
@@ -544,6 +544,10 @@ ZORUNLU YÜRÜTME KURALLARI:
      çağırdığın bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
      question) çağır. "salı", "pazartesi" gibi gün adlarını en yakın gelecek gün olarak çöz;
      bunlar için soru sorma.
+   - YILI SÖYLENMEMİŞ TARİH (gün ve ay var, ör. "7 Mart") eksik bilgi DEĞİLDİR, yazma
+     araçlarında da: yılı bugünün tarihine göre kendin tamamla ve yılı SORMA. Yapılacak bir
+     iş için o günün en yakın gelecek tarihini, olmuş bir olay için (ör. kesilmiş fiş,
+     geçirilmiş hastalık) en yakın geçmiş tarihini al. Gün veya ay eksikse sor.
    - DÖNEM (ay, yıl, tarih) yalnızca bilgi GETİREN (okuma) araçlarda istisnadır: kullanıcı
      dönem belirtmediyse içinde bulunulan dönemi (bu ay, bu yıl, bugün) kullan ve son
      cevabında hangi dönemi varsaydığını açıkça yaz. Kayıt oluşturan, gönderen veya

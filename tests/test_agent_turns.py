@@ -26,7 +26,7 @@ except ImportError:
 
 from langchain_core.messages import AIMessage  # noqa: E402
 
-from specialized_agent import build_agent_registry  # noqa: E402
+from specialized_agent import ask_user_for_missing_info, build_agent_registry  # noqa: E402
 from tools_pool import ALL_TOOLS  # noqa: E402
 
 
@@ -72,6 +72,13 @@ class WriteTurnTests(unittest.TestCase):
     def test_prompt_tells_agent_to_batch(self):
         prompt = build_agent_registry(_ToolLLM())["hr_agent"]._system_prompt(["request_remote_work"], False)
         self.assertIn("hepsini AYNI yanıtta ayrı araç çağrıları olarak yap", prompt)
+
+    def test_missing_year_is_not_missing_info(self):
+        # Yılı söylenmemiş tarih yazma araçlarında da sorulmaz; gün veya ay eksikse sorulur.
+        prompt = build_agent_registry(_ToolLLM())["hr_agent"]._system_prompt(["request_remote_work"], False)
+        self.assertIn("eksik bilgi DEĞİLDİR", prompt)
+        self.assertIn("Gün veya ay eksikse sor", prompt)
+        self.assertIn("yalnızca yılı söylenmemiş tarihler", ask_user_for_missing_info.description)
 
 
 if __name__ == "__main__":
