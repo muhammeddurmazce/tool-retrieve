@@ -30,7 +30,7 @@ from langchain_core.tools import tool  # noqa: E402
 
 from assistant import AgentTaskPlan, AssistantOrchestrator, AssistantPlan, AssistantRun  # noqa: E402
 from conversation import ConversationState  # noqa: E402
-from specialized_agent import build_agent_registry  # noqa: E402
+from specialized_agent import TOOL_FAILED_NOTE, build_agent_registry  # noqa: E402
 from tools_pool import ALL_TOOLS  # noqa: E402
 
 D1, D2, D3 = "2031-03-03", "2031-03-04", "2031-03-05"
@@ -43,8 +43,9 @@ class _LLM:
     def bind_tools(self, _tools):
         return self
 
-    async def ainvoke(self, _messages):
+    async def ainvoke(self, messages):
         self.n += 1
+        self.messages = list(messages)
         turn = self.turns.pop(0) if self.turns else []
         if isinstance(turn, Exception):
             raise turn
@@ -61,7 +62,8 @@ def mail(to):
 
 
 class PartialResultTests(unittest.TestCase):
-    def run_agent(self, llm, fail=(), fail_times=99, tools=("request_remote_work",), partial=True, agent="hr_agent", primary=None):
+    def run_agent(self, llm, fail=(), fail_times=99, exc=RuntimeError, mail_fail_once=False,
+                  tools=("request_remote_work",), partial=True, agent="hr_agent", primary=None):
         self.written, left = [], {d: fail_times for d in fail}
 
         @tool
@@ -69,11 +71,21 @@ class PartialResultTests(unittest.TestCase):
             """x"""
             if left.get(date, 0) > 0:
                 left[date] -= 1
-                raise RuntimeError("servis yanıt vermedi")
+                raise exc("servis yanıt vermedi")
             self.written.append(date)
             return f"{date} onaylandı"
 
-        with mock.patch.dict(ALL_TOOLS, {"request_remote_work": request_remote_work}):
+        pending = [mail_fail_once]
+
+        @tool
+        def send_email(recipient: str, subject: str, body: str) -> str:
+            """x"""
+            if pending[0]:
+                pending[0] = False
+                raise RuntimeError("servis yanıt vermedi")
+            return f"{recipient} adresine gönderildi"
+
+        with mock.patch.dict(ALL_TOOLS, {"request_remote_work": request_remote_work, "send_email": send_email}):
             return asyncio.run(build_agent_registry(llm)[agent].run(
                 task_id="t1", task_instruction="Talep gir.", search_queries=[], tools=[ALL_TOOLS[t] for t in tools],
                 primary_tools=set(primary or tools), partial_results=partial))
@@ -102,11 +114,36 @@ class PartialResultTests(unittest.TestCase):
         self.assertEqual(self.written, [D1, D2])
 
     def test_corrected_arguments_resolve_only_one_failure(self):
-        res = self.run_agent(_LLM([day("yarın")], [day(D1)]), fail=["yarın"])
+        res = self.run_agent(_LLM([day("yarın")], [day(D1)]), fail=["yarın"], exc=ValueError)
         self.assertTrue(res.success)
-        res = self.run_agent(_LLM([day("a"), day("b")], [day(D1)]), fail=["a", "b"])
+        res = self.run_agent(_LLM([day("a"), day("b")], [day(D1)]), fail=["a", "b"], exc=ValueError)
         self.assertTrue(res.partial)
         self.assertEqual(len(res.failed_calls), 1)
+
+    def test_tool_failure_is_not_resolved_by_other_arguments(self):
+        # Sunucu hatasından sonra başka değerle açılan kayıt başarısız olanın yerine geçmez:
+        # ne aynı günün başka yılı ne de sıradaki gün.
+        for turns in (([day(D1), day(D2)], [day("2030-03-03")]), ([day(D1)], [day(D2)])):
+            res = self.run_agent(_LLM(*turns), fail=[D1])
+            self.assertEqual((res.partial, res.error_code), (True, "PARTIAL_SUCCESS"))
+            self.assertEqual([(r.args["date"], r.status) for r in res.failed_calls], [(D1, "tool_failed")])
+
+    def test_reworded_mail_resolves_tool_failure(self):
+        # Aynı alıcıya metni değişmiş ikinci deneme aynı maildir; "gönderilemedi" denirse çift gider.
+        reworded = ("send_email", {"recipient": "a@x.com", "subject": "s2", "body": "b2"})
+        for second, ok in ((reworded, True), (mail("c@x.com"), False)):
+            res = self.run_agent(_LLM([mail("a@x.com")], [second]), tools=("send_email",), agent="mail_agent",
+                                 mail_fail_once=True)
+            self.assertEqual((res.success, res.partial), (ok, not ok))
+
+    def test_only_tool_failure_tells_agent_to_keep_values(self):
+        for exc, status, noted in ((RuntimeError, "tool_failed", True), (ValueError, "error", False)):
+            llm = _LLM([day(D1), day(D2)])
+            res = self.run_agent(llm, fail=[D1], exc=exc)
+            seen = [m.content for m in llm.messages if m.type == "tool" and "servis yanıt vermedi" in m.content]
+            self.assertEqual([TOOL_FAILED_NOTE in c for c in seen], [noted])
+            self.assertEqual([r.status for r in res.failed_calls], [status])
+            self.assertNotIn(TOOL_FAILED_NOTE, " ".join(res.failed_lines()))   # kullanıcı yanıtına sızmaz
 
     def test_done_write_is_not_repeated(self):
         res = self.run_agent(_LLM([day(D1), day(D2)], [day(D1), day(D2)]), fail=[D2], fail_times=1)

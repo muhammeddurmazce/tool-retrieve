@@ -21,6 +21,7 @@ from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import (
     ALL_TOOLS,
     READ_ONLY_TOOLS,
+    TOOL_FREE_TEXT,
     TOOL_DOMAINS,
 )
 
@@ -171,6 +172,8 @@ def _interpret_tool_result(result: Any) -> Tuple[bool, str, Optional[str]]:
     Gerçek sistemlerde iş hatalarını ("bakiye yetersiz") exception yerine
     {"status": "rejected", "message": "...", "data": {...}} biçiminde döndür;
     böylece "başarılı" sayılıp sonraki adıma veri olarak geçmez.
+    İstisna fırlatan araçta tür önemlidir: ValueError/TypeError (geçersiz değer) "error",
+    diğerleri (sunucu, bağlantı, zaman aşımı) "tool_failed" olur.
     """
     if isinstance(result, dict) and "status" in result:
         text = json.dumps(result, ensure_ascii=False)
@@ -189,7 +192,18 @@ def call_key(tool_name: str, args: Dict[str, Any]) -> Tuple[str, str]:
     return tool_name, json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def same_record(a: "ToolExecutionRecord", b: "ToolExecutionRecord") -> bool:
+    """Serbest metin (konu, gövde, gerekçe) dışındaki bütün değerleri aynı olan iki çağrı."""
+    free = TOOL_FREE_TEXT.get(a.tool_name, set())
+    ka, kb = (call_key(r.tool_name, {k: v for k, v in r.args.items() if k not in free}) for r in (a, b))
+    return ka == kb
+
+
 PARTIAL_CODE = "PARTIAL_SUCCESS"
+TOOL_FAILED_NOTE = (
+    "Hata araçtan kaynaklandı, verdiğin değerler yanlış değil: bu kaydı tarih, alıcı gibi "
+    "değerlerini değiştirerek çağırma."
+)
 
 
 @dataclass
@@ -197,7 +211,9 @@ class ToolExecutionRecord:
     """Tek bir tool çağrısının yürütme kaydı."""
 
     tool_name: str
-    # ok | error | rejected | deferred | denied | duplicate | meta | abstain | needs_info | condition_not_met
+    # error: çağrı bu değerlerle kabul edilmedi (değer düzeltilebilir).
+    # tool_failed: araç çalışmadı; değerlerde sorun yok, başka değerle çağrı bunun yerine geçmez.
+    # ok | error | tool_failed | rejected | deferred | denied | duplicate | meta | abstain | needs_info | condition_not_met
     status: str
     args: Dict[str, Any] = field(default_factory=dict)
     output: str = ""
@@ -216,7 +232,7 @@ class ToolExecutionRecord:
     @property
     def is_real_call(self) -> bool:
         """Gerçek sisteme dokunmaya çalışan çağrı mı (meta/ertelenen/yetkisiz hariç)?"""
-        return self.status in {"ok", "error", "denied"}
+        return self.status in {"ok", "error", "tool_failed", "denied"}
 
 
 @dataclass
@@ -339,10 +355,11 @@ class SpecializedAgent:
 
         logger.info(f" -> [{self.title} | Action] {tool_name}({tool_args})")
 
-        def _fail(status: str, text: str) -> Tuple[ToolMessage, ToolExecutionRecord]:
+        def _fail(status: str, text: str, agent_note: str = "") -> Tuple[ToolMessage, ToolExecutionRecord]:
+            # agent_note yalnızca ajana gider; kayda ve kullanıcı yanıtına girmez.
             logger.info(f" <- [{self.title} | {status}] {text}")
             return (
-                ToolMessage(content=text, tool_call_id=tool_call_id),
+                ToolMessage(content=f"{text}\n{agent_note}" if agent_note else text, tool_call_id=tool_call_id),
                 ToolExecutionRecord(tool_name=tool_name, status=status, args=tool_args, error=text),
             )
 
@@ -386,8 +403,10 @@ class SpecializedAgent:
 
         try:
             result = await tool_fn.ainvoke(tool_args)
-        except Exception as exc:
+        except (ValueError, TypeError) as exc:  # şema doğrulama hatası da ValueError'dır
             return _fail("error", f"Araç çalıştırma hatası ({tool_name}): {exc}")
+        except Exception as exc:
+            return _fail("tool_failed", f"Araç çalıştırma hatası ({tool_name}): {exc}", TOOL_FAILED_NOTE)
 
         ok, text, err = _interpret_tool_result(result)
         logger.info(f" <- [{self.title} | Observation] {text}")
@@ -848,7 +867,7 @@ ZORUNLU YÜRÜTME KURALLARI:
             """
             if any(r.status in TERMINAL_SPECIAL_STATUSES for r in turn):
                 return True
-            if any(r.status in {"deferred", "error", "denied"} for r in turn) or pending_deferred():
+            if any(r.status in {"deferred", "error", "tool_failed", "denied"} for r in turn) or pending_deferred():
                 return False
             ok = [r for r in turn if r.success]
             if any(not self._is_read_only_tool(r.tool_name) for r in ok):
@@ -898,7 +917,7 @@ ZORUNLU YÜRÜTME KURALLARI:
 
             successful = [r.tool_name for r in real if r.success]
             successful_write = any(not self._is_read_only_tool(n) for n in successful)
-            failed = [r.tool_name for r in records if r.status in {"error", "denied", "rejected"}]
+            failed = [r.tool_name for r in records if r.status in {"error", "tool_failed", "denied", "rejected"}]
             deferred = [r.tool_name for r in records if r.status == "deferred"]
             abstentions = [r.output for r in records if r.status == "abstain"]
             missing_info = [dict(r.args) for r in records if r.status == "needs_info"]
@@ -1007,6 +1026,8 @@ def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecor
     - aynı argümanlarla sonra başarılı olduysa;
     - model argümanı düzelttiyse: aynı aracın SONRAKİ bir yanıttaki, daha önce denenmemiş
       argümanlarla başarılı çağrısı. Bir düzeltme yalnızca bir başarısız çağrıyı çözer.
+      tool_failed yalnızca aynı kaydın (serbest metni değişmiş olabilir) sonraki başarısıyla
+      çözülür: değer yanlış değildi, farklı değerli çağrı başka bir kayıttır.
     """
     last = {r.key: r for r in real}
     first_turn: Dict[Tuple[str, str], int] = {}
@@ -1018,7 +1039,7 @@ def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecor
         if r.success:
             continue
         fix = next((k for k, ok in last.items() if ok.success and k not in used and k[0] == r.tool_name
-                    and first_turn[k] > r.turn), None)
+                    and first_turn[k] > r.turn and (r.status != "tool_failed" or same_record(r, ok))), None)
         if fix is None:
             out.append(r)
         else:

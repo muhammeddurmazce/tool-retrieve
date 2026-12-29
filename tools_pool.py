@@ -15,16 +15,20 @@ TOOL_INDEX_TEXT: Dict[str, str] = {}
 # Ayırt edici notlar: yalnızca LLM'lerin okuduğu yerlerde kullanılır
 # (bind_tools ile modele giden açıklama ve reranker promptu).
 TOOL_NOT_FOR: Dict[str, str] = {}
+# Ajanın kendi yazdığı metin alanları (konu, gövde, gerekçe). Hatadan sonra yeniden denenen
+# aynı kayıtta sözcükleri değişebilir; kaydın hangi kayıt olduğunu belirlemezler.
+TOOL_FREE_TEXT: Dict[str, Set[str]] = {}
 
 def register_tool(
     domain: str,
     examples: List[str],
     read_only: bool = False,
     not_for: Optional[str] = None,
+    free_text: Optional[List[str]] = None,
 ):
     """
     Aracı LangChain BaseTool olarak sarar; domain, Multi-Vector örnekleri,
-    salt-okuma bilgisi ve ayırt edici notla birlikte kaydeder.
+    salt-okuma bilgisi, ayırt edici not ve serbest metin alanlarıyla birlikte kaydeder.
     """
     def decorator(func):
         lc_tool = tool(func)
@@ -42,6 +46,11 @@ def register_tool(
         TOOL_EXAMPLES[name] = examples
         if read_only:
             READ_ONLY_TOOLS.add(name)
+        if free_text:
+            unknown = set(free_text) - set(lc_tool.args)
+            if unknown:
+                raise ValueError(f"{name}: olmayan serbest metin alanı {sorted(unknown)}")
+            TOOL_FREE_TEXT[name] = set(free_text)
         return lc_tool
     return decorator
 
@@ -169,7 +178,7 @@ def get_hr_policy_document(topic: str) -> str:
 # 2. MAİL (E-POSTA) DOMAIN — 20 ARAÇ
 # ==========================================
 @register_tool("mail", ["Bir kişiye yeni e-posta gönder", "Mail at", "Çalışana günaydın veya bilgilendirme maili gönder"],
-               not_for="İleri tarihli gönderim schedule_email, göndermeden kaydetme create_email_draft, mevcut bir maile cevap reply_email ile yapılır.")
+               not_for="İleri tarihli gönderim schedule_email, göndermeden kaydetme create_email_draft, mevcut bir maile cevap reply_email ile yapılır.", free_text=["subject", "body"])
 def send_email(recipient: str, subject: str, body: str) -> str:
     """Belirtilen alıcıya (çalışan adı soyadı veya e-posta adresi) anında yeni e-posta gönderir."""
     return f"E-posta başarıyla gönderildi -> Alıcı: {recipient} | Konu: '{subject}' | İçerik: '{body}'"
@@ -180,12 +189,12 @@ def search_emails(query: str) -> str:
     return f"'{query}' için 2 e-posta bulundu: [1] 'Aralık Toplantı Notları', [2] 'Proje Takvimi'."
 
 @register_tool("mail", ["E-posta taslağı oluştur ve kaydet", "Göndermeden önce taslak mail hazırla"],
-               not_for="E-postayı göndermez; göndermek için send_email kullanılır.")
+               not_for="E-postayı göndermez; göndermek için send_email kullanılır.", free_text=["subject", "body"])
 def create_email_draft(recipient: str, subject: str, body: str) -> str:
     """E-postayı göndermeden önce taslaklar klasörüne kaydeder."""
     return f"Taslak kaydedildi -> Alıcı: {recipient} | Konu: '{subject}'."
 
-@register_tool("mail", ["Gelen bir e-postaya yanıt ver", "Mevcut mail zincirini cevapla"])
+@register_tool("mail", ["Gelen bir e-postaya yanıt ver", "Mevcut mail zincirini cevapla"], free_text=["reply_body"])
 def reply_email(email_id: str, reply_body: str) -> str:
     """Mevcut bir e-posta zincirine yanıt gönderir."""
     return f"{email_id} numaralı e-postaya yanıt gönderildi."
@@ -198,18 +207,18 @@ def forward_email(email_id: str, recipient: str) -> str:
     return f"{email_id} numaralı e-posta {recipient} adresine iletildi."
 
 @register_tool("mail", ["İleri tarihli e-posta planla", "Maili yarın sabah otomatik gönder"],
-               not_for="Hemen gönderim için send_email kullanılır.")
+               not_for="Hemen gönderim için send_email kullanılır.", free_text=["subject", "body"])
 def schedule_email(recipient: str, subject: str, body: str, send_at: str) -> str:
     """E-postanın belirtilen ileri tarih ve saatte otomatik gönderilmesini zamanlar."""
     return f"'{subject}' konulu mail {send_at} tarihinde {recipient} adresine gönderilmek üzere planlandı."
 
 @register_tool("mail", ["Ofis dışı otomatik yanıt ayarla", "Tatildeyken otomatik mail cevabı aç", "Out of office kur"],
-               not_for="İK sisteminde izin kaydı oluşturmaz (create_leave_request).")
+               not_for="İK sisteminde izin kaydı oluşturmaz (create_leave_request).", free_text=["message"])
 def set_out_of_office(start_date: str, end_date: str, message: str) -> str:
     """Belirtilen tarihler arasında gelen e-postalara otomatik ofis dışı yanıtı tanımlar."""
     return f"{start_date} - {end_date} arası Ofis Dışı (OOO) otomatik yanıtı aktif edildi."
 
-@register_tool("mail", ["E-posta imzamı güncelle", "Mail sonundaki unvan ve iletişim imzasını değiştir"])
+@register_tool("mail", ["E-posta imzamı güncelle", "Mail sonundaki unvan ve iletişim imzasını değiştir"], free_text=["signature_text"])
 def update_email_signature(signature_text: str) -> str:
     """Giden tüm e-postaların altına eklenen varsayılan e-posta imzasını günceller."""
     return "Varsayılan e-posta imzanız güncellendi."
@@ -286,7 +295,7 @@ def submit_expense_report(amount: float, category: str) -> str:
     return f"{category} kategorisinde {amount} TL masraf girişi yapıldı."
 
 @register_tool("finance", ["Maaştan nakit avans talebi oluştur", "Acil nakit ihtiyacım için avans alabilir miyim"],
-               not_for="Aylık maaş veya bordro sorgulamak için kullanılmaz (get_monthly_payroll).")
+               not_for="Aylık maaş veya bordro sorgulamak için kullanılmaz (get_monthly_payroll).", free_text=["reason"])
 def request_salary_advance(amount: float, reason: str) -> str:
     """Çalışan için maaşından kesilmek üzere nakit avans talebi oluşturur."""
     return f"{amount} TL tutarında maaş avans talebiniz alındı."
@@ -303,7 +312,7 @@ def get_annual_tax_certificate(year: int) -> str:
     """Belirtilen yıla ait gelir vergisi matrahı ve kümülatif vergi belgesini getirir."""
     return f"{year} yılı kümülatif vergi matrahı belgesi hazırlandı."
 
-@register_tool("finance", ["Şirket kredi kartı limitimi artır", "Kurumsal kart limiti talebi aç"])
+@register_tool("finance", ["Şirket kredi kartı limitimi artır", "Kurumsal kart limiti talebi aç"], free_text=["reason"])
 def request_corporate_card_limit(new_limit: float, reason: str) -> str:
     """Kurumsal kredi kartı harcama limitinin artırılması için finans onayı başlatır."""
     return f"Kurumsal kart limitinizin {new_limit} TL'ye çıkarılması talebi iletildi."
@@ -350,7 +359,7 @@ def get_pension_contributions() -> str:
     return "BES hesabınızda biriken toplam tutar: 42.600 TL. Aylık maaş kesintisi: 1.250 TL. Hesap durumu: Aktif."
 
 @register_tool("finance", ["Kasa nakit ödeme talebi aç", "Küçük ofis harcaması için elden nakit iste"],
-               not_for="Önceden yapılmış harcamanın masraf girişi submit_expense_report ile yapılır.")
+               not_for="Önceden yapılmış harcamanın masraf girişi submit_expense_report ile yapılır.", free_text=["description"])
 def request_petty_cash(amount: float, description: str) -> str:
     """Küçük acil giderler için şirketin ön kasasından nakit ödeme talebi oluşturur."""
     return f"{amount} TL tutarında kasa nakit talebi (#KASA-112) açıldı."
@@ -397,7 +406,7 @@ def reset_vpn_password() -> str:
     return "VPN şifre sıfırlama bağlantısı e-postanıza gönderildi."
 
 @register_tool("it", ["Laptop veya klavye arızası için IT destek kaydı aç", "Donanım arıza bildirimi oluştur", "Bilgisayarım bozuldu"],
-               not_for="Yazıcı arızası open_printer_support_ticket ile; aydınlatma, elektrik, mobilya ve temizlik sorunları open_facility_maintenance_ticket ile bildirilir.")
+               not_for="Yazıcı arızası open_printer_support_ticket ile; aydınlatma, elektrik, mobilya ve temizlik sorunları open_facility_maintenance_ticket ile bildirilir.", free_text=["issue"])
 def open_it_hardware_ticket(device: str, issue: str) -> str:
     """Bozuk laptop, monitör veya klavye gibi donanım arızaları için IT destek kaydı açar."""
     return f"{device} arızası için IT destek kaydı (#IT-4092) oluşturuldu."
@@ -455,7 +464,7 @@ def request_mobile_mdm_enrollment(device_model: str) -> str:
     """Akıllı telefon veya tablet için kurumsal mobil cihaz yönetimi (MDM) kaydı açar."""
     return f"{device_model} için MDM kurulum profili hazırlandı."
 
-@register_tool("it", ["Ofis yazıcısını bilgisayarıma bağla", "Yazıcı toner veya kağıt sıkışması bildir"])
+@register_tool("it", ["Ofis yazıcısını bilgisayarıma bağla", "Yazıcı toner veya kağıt sıkışması bildir"], free_text=["issue"])
 def open_printer_support_ticket(floor: str, issue: str) -> str:
     """Kat yazıcıları kurulum, bağlantı veya bakım arızası için destek kaydı açar."""
     return f"{floor}. kat yazıcısı ({issue}) için destek kaydı oluşturuldu."
@@ -465,7 +474,7 @@ def request_it_accessory(accessory: str) -> str:
     """Çalışma masası için ek monitör, klavye, kulaklık veya adaptör talep eder."""
     return f"{accessory} donanım aksesuar talebiniz stok kontrolüne alındı."
 
-@register_tool("it", ["Test sunucusu veya bulut VM talep et", "Yeni Linux sanal makine aç"])
+@register_tool("it", ["Test sunucusu veya bulut VM talep et", "Yeni Linux sanal makine aç"], free_text=["purpose"])
 def request_cloud_vm(cpu_cores: int, ram_gb: int, purpose: str) -> str:
     """Geliştirme veya test amaçlı sanal sunucu (VM) kurulum talebi oluşturur."""
     return f"{cpu_cores} vCPU / {ram_gb} GB RAM sanal makine talebi (#INFRA-77) açıldı."
@@ -557,13 +566,13 @@ def request_meeting_catering(room_name: str, guest_count: int) -> str:
     return f"{room_name} odasına {guest_count} kişilik ikram servisi planlandı."
 
 @register_tool("office", ["Kayıp personel giriş kartımı yenile", "Turnike yaka kartı basım talebi aç"],
-               not_for="Dış misafir giriş kartı create_visitor_pass ile oluşturulur.")
+               not_for="Dış misafir giriş kartı create_visitor_pass ile oluşturulur.", free_text=["reason"])
 def request_access_badge_replacement(reason: str) -> str:
     """Kaybolan veya hasar gören ofis giriş/turnike kartının yenilenmesini talep eder."""
     return f"'{reason}' nedeniyle yeni personel giriş kartı basım talebiniz güvenlik birimine iletildi."
 
 @register_tool("office", ["Ofis temizlik veya teknik bakım talebi aç", "Kırık sandalye veya lamba arızası bildir"],
-               not_for="Bilgisayar ve donanım arızası için open_it_hardware_ticket kullanılır.")
+               not_for="Bilgisayar ve donanım arızası için open_it_hardware_ticket kullanılır.", free_text=["issue"])
 def open_facility_maintenance_ticket(location: str, issue: str) -> str:
     """Ofis içindeki elektrik, mobilya, su veya temizlik sorunları için tesis bakım kaydı açar."""
     return f"{location} için '{issue}' tesis bakım kaydı (#FAC-219) oluşturuldu."
