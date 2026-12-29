@@ -194,6 +194,17 @@ class PartialResultTests(unittest.TestCase):
         self.assertIn(D2, text)
         self.assertEqual(AssistantOrchestrator.status_label(half), "KISMEN YAPILDI")
 
+    def test_total_failure_reason_reaches_the_answer(self):
+        # Araç hatasından sonra ajan not yazmaz; neden kayıttan okunmazsa yanıt "başarısız oldu"dan öteye geçmez.
+        res = self.run_agent(_LLM([day(D1)]), fail=[D1])
+        orch = AssistantOrchestrator.__new__(AssistantOrchestrator)
+        orch.synthesizer_llm, orch.llm_timeout = _LLM(), 5
+        with mock.patch("assistant.llm_trace.call", side_effect=asyncio.TimeoutError()) as call:
+            fallback = asyncio.run(orch._synthesize_final_response("mesaj", [res]))
+        for text in (call.call_args.args[2], fallback):
+            self.assertIn("servis yanıt vermedi", text)
+            self.assertIn(D1, text)
+
     # ---- planlayıcı kısmen yapılmış işin kimliğini (Y) pending_ref'e yazdığında
 
     def resolve(self, state, text, *tasks, cancelled=()):

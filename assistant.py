@@ -1299,10 +1299,10 @@ Planlama Kuralları:
                 f"   Durum: {self.status_label(res)}",
                 f"   Araç çıktıları (doğrulanmış):\n{evidence}",
             ]
-            if res.partial:
-                lines += [f"   Yapılamayan: {line}" for line in res.failed_lines()]
-                if res.interrupted_by:
-                    lines.append("   İşlem yarıda kesildi; araç çıktılarında görünmeyen kısım yapılmadı.")
+            # Tümüyle başarısız işte de neden buradan okunur: araç hatasından sonra ajan not yazmaz.
+            lines += [f"   Yapılamayan: {line}" for line in res.failed_lines()]
+            if res.partial and res.interrupted_by:
+                lines.append("   İşlem yarıda kesildi; araç çıktılarında görünmeyen kısım yapılmadı.")
             if res.condition_not_met:
                 lines.append(f"   Koşulun sağlanmama nedeni: {res.condition_not_met}")
             if res.deferred_tools and not res.success:
@@ -1392,7 +1392,8 @@ Kurallar:
             elif res.error_code in cls._STATUS_LABELS:
                 lines.append(f"- {res.task_instruction}: {cls._STATUS_LABELS[res.error_code].lower()}.")
             else:
-                lines.append(f"- {res.task_instruction}: yapılamadı ({res.error or 'bilinmeyen hata'})")
+                lines.append(f"- {res.task_instruction}: yapılamadı "
+                             f"({' | '.join(res.failed_lines()) or res.error or 'bilinmeyen hata'})")
         if questions:
             lines.append("Devam edebilmem için:")
             lines += [f"- {q}" for q in questions]
