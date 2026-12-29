@@ -109,7 +109,7 @@ class PartialResultTests(unittest.TestCase):
         self.assertEqual((res.success, res.partial, res.error_code), (False, False, "TOOL_EXECUTION_FAILED"))
 
     def test_retry_of_same_call_resolves(self):
-        res = self.run_agent(_LLM([day(D1), day(D2)], [day(D2)]), fail=[D2], fail_times=1)
+        res = self.run_agent(_LLM([day(D1), day(D2)], [day(D2)]), fail=[D2], fail_times=1, exc=ValueError)
         self.assertTrue(res.success)
         self.assertEqual(self.written, [D1, D2])
 
@@ -120,33 +120,26 @@ class PartialResultTests(unittest.TestCase):
         self.assertTrue(res.partial)
         self.assertEqual(len(res.failed_calls), 1)
 
-    def test_tool_failure_is_not_resolved_by_other_arguments(self):
-        # Sunucu hatasından sonra başka değerle açılan kayıt başarısız olanın yerine geçmez:
-        # ne aynı günün başka yılı ne de sıradaki gün.
-        for turns in (([day(D1), day(D2)], [day("2030-03-03")]), ([day(D1)], [day(D2)])):
-            res = self.run_agent(_LLM(*turns), fail=[D1])
-            self.assertEqual((res.partial, res.error_code), (True, "PARTIAL_SUCCESS"))
+    def test_tool_failure_ends_the_loop(self):
+        # Araç çalışmadıysa ajana yeni tur verilmez: ne tekrar dener ne tarihi değiştirir.
+        for turn, written, code in (([day(D1), day(D2)], [D2], "PARTIAL_SUCCESS"), ([day(D1)], [], "TOOL_EXECUTION_FAILED")):
+            llm = _LLM(turn, [day("2030-03-03")])
+            res = self.run_agent(llm, fail=[D1])
+            self.assertEqual((llm.n, self.written, res.error_code), (1, written, code))
             self.assertEqual([(r.args["date"], r.status) for r in res.failed_calls], [(D1, "tool_failed")])
-
-    def test_reworded_mail_resolves_tool_failure(self):
-        # Aynı alıcıya metni değişmiş ikinci deneme aynı maildir; "gönderilemedi" denirse çift gider.
-        reworded = ("send_email", {"recipient": "a@x.com", "subject": "s2", "body": "b2"})
-        for second, ok in ((reworded, True), (mail("c@x.com"), False)):
-            res = self.run_agent(_LLM([mail("a@x.com")], [second]), tools=("send_email",), agent="mail_agent",
-                                 mail_fail_once=True)
-            self.assertEqual((res.success, res.partial), (ok, not ok))
-
-    def test_only_tool_failure_tells_agent_to_keep_values(self):
-        for exc, status, noted in ((RuntimeError, "tool_failed", True), (ValueError, "error", False)):
-            llm = _LLM([day(D1), day(D2)])
-            res = self.run_agent(llm, fail=[D1], exc=exc)
-            seen = [m.content for m in llm.messages if m.type == "tool" and "servis yanıt vermedi" in m.content]
-            self.assertEqual([TOOL_FAILED_NOTE in c for c in seen], [noted])
-            self.assertEqual([r.status for r in res.failed_calls], [status])
             self.assertNotIn(TOOL_FAILED_NOTE, " ".join(res.failed_lines()))   # kullanıcı yanıtına sızmaz
 
+    def test_correcting_another_call_does_not_hide_tool_failure(self):
+        # Aynı yanıtta biri kabul edilmedi, biri çalışmadı: düzeltme turu yalnızca ilkini çözer.
+        llm = _LLM([day("yarın"), mail("a@x.com")], [day(D1)])
+        res = self.run_agent(llm, fail=["yarın"], exc=ValueError, mail_fail_once=True,
+                             tools=("request_remote_work", "send_email"))
+        self.assertEqual((llm.n, self.written, res.error_code), (2, [D1], "PARTIAL_SUCCESS"))
+        self.assertEqual([r.tool_name for r in res.failed_calls], ["send_email"])
+        self.assertEqual([TOOL_FAILED_NOTE in m.content for m in llm.messages if m.type == "tool"], [False, True])
+
     def test_done_write_is_not_repeated(self):
-        res = self.run_agent(_LLM([day(D1), day(D2)], [day(D1), day(D2)]), fail=[D2], fail_times=1)
+        res = self.run_agent(_LLM([day(D1), day(D2)], [day(D1), day(D2)]), fail=[D2], fail_times=1, exc=ValueError)
         self.assertTrue(res.success)
         self.assertEqual(self.written, [D1, D2])
 
@@ -155,7 +148,7 @@ class PartialResultTests(unittest.TestCase):
         self.assertEqual((res.partial, res.error_code, len(res.failed_calls)), (False, "TOOL_EXECUTION_FAILED", 2))
 
     def test_timeout_after_write_keeps_done_part(self):
-        res = self.run_agent(_LLM([day(D1), day(D2)], asyncio.TimeoutError()), fail=[D2])
+        res = self.run_agent(_LLM([day(D1), day(D2)], asyncio.TimeoutError()), fail=[D2], exc=ValueError)
         self.assertEqual((res.partial, res.interrupted_by), (True, "LLM_TIMEOUT"))
 
     def test_helper_read_then_question_is_not_partial(self):

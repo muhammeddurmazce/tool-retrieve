@@ -21,7 +21,6 @@ from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import (
     ALL_TOOLS,
     READ_ONLY_TOOLS,
-    TOOL_FREE_TEXT,
     TOOL_DOMAINS,
 )
 
@@ -192,17 +191,11 @@ def call_key(tool_name: str, args: Dict[str, Any]) -> Tuple[str, str]:
     return tool_name, json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def same_record(a: "ToolExecutionRecord", b: "ToolExecutionRecord") -> bool:
-    """Serbest metin (konu, gövde, gerekçe) dışındaki bütün değerleri aynı olan iki çağrı."""
-    free = TOOL_FREE_TEXT.get(a.tool_name, set())
-    ka, kb = (call_key(r.tool_name, {k: v for k, v in r.args.items() if k not in free}) for r in (a, b))
-    return ka == kb
-
-
 PARTIAL_CODE = "PARTIAL_SUCCESS"
+# Ajan bunu yalnızca aynı yanıttaki BAŞKA bir çağrı için yeni tur aldıysa görür.
 TOOL_FAILED_NOTE = (
-    "Hata araçtan kaynaklandı, verdiğin değerler yanlış değil: bu kaydı tarih, alıcı gibi "
-    "değerlerini değiştirerek çağırma."
+    "Hata araçtan kaynaklandı. Bu kayıt yapılamadı olarak kaydedildi ve kullanıcıya bildirilecek; "
+    "onu yeniden çağırma."
 )
 
 
@@ -212,7 +205,7 @@ class ToolExecutionRecord:
 
     tool_name: str
     # error: çağrı bu değerlerle kabul edilmedi (değer düzeltilebilir).
-    # tool_failed: araç çalışmadı; değerlerde sorun yok, başka değerle çağrı bunun yerine geçmez.
+    # tool_failed: araç çalışmadı; ajanın düzeltebileceği bir şey yok, kayıt için iş biter.
     # ok | error | tool_failed | rejected | deferred | denied | duplicate | meta | abstain | needs_info | condition_not_met
     status: str
     args: Dict[str, Any] = field(default_factory=dict)
@@ -582,8 +575,9 @@ ZORUNLU YÜRÜTME KURALLARI:
    araçlara ISO biçiminde gönder.
 10. Aynı aracı aynı argümanlarla tekrar çağırma. GÖREV birden fazla kayıt veya gönderim
     istiyorsa (ör. birkaç gün, birkaç alıcı) ve bunlar birbirinin sonucunu beklemiyorsa
-    hepsini AYNI yanıtta ayrı araç çağrıları olarak yap: başarılı bir yazma işleminden
-    sonra sana yeni bir yanıt hakkı verilmez, sonraya bıraktığın işlemler yapılmamış kalır.
+    hepsini AYNI yanıtta ayrı araç çağrıları olarak yap: başarılı bir yazma işleminden veya
+    çalışmayan bir araçtan sonra sana yeni bir yanıt hakkı verilmez, sonraya bıraktığın
+    işlemler yapılmamış kalır.
 11. Yalnızca GÖREV'deki işlemi yap. Kullanıcının mesajındaki diğer işler başka adımlara
     verildi; onları yapma ve onlar için araç arama.{meta_rule}
 """.strip()
@@ -860,15 +854,19 @@ ZORUNLU YÜRÜTME KURALLARI:
             """
             Ek LLM turu gerekmeden iş bitti mi?
             - Koşul sağlanmadı / bilgi istendi / uygun araç yok -> bitti.
-            - Ertelenen veya hata veren çağrı varsa -> bitmedi (model düzeltsin).
+            - Ertelenen veya kabul edilmeyen (error, denied) çağrı varsa -> bitmedi (model düzeltsin).
+            - Araç çalışmadıysa (tool_failed) -> bitti: ajanın vereceği karar yok, sonuç kayıtta.
+              Yeniden deneme kullanıcının kararıdır (sohbette "bir daha dene").
             - Başarılı bir YAZMA çağrısı -> bitti (alt isteğin etkisi gerçekleşti).
             - Başarılı OKUMA çağrısı, isteğin kendisiyse (primary) -> bitti.
               Yardımcı bir okumaysa (ör. önce kimlik bulmak) devam edilir.
             """
             if any(r.status in TERMINAL_SPECIAL_STATUSES for r in turn):
                 return True
-            if any(r.status in {"deferred", "error", "tool_failed", "denied"} for r in turn) or pending_deferred():
+            if any(r.status in {"deferred", "error", "denied"} for r in turn) or pending_deferred():
                 return False
+            if any(r.status == "tool_failed" for r in turn):
+                return True
             ok = [r for r in turn if r.success]
             if any(not self._is_read_only_tool(r.tool_name) for r in ok):
                 return True
@@ -1026,8 +1024,7 @@ def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecor
     - aynı argümanlarla sonra başarılı olduysa;
     - model argümanı düzelttiyse: aynı aracın SONRAKİ bir yanıttaki, daha önce denenmemiş
       argümanlarla başarılı çağrısı. Bir düzeltme yalnızca bir başarısız çağrıyı çözer.
-      tool_failed yalnızca aynı kaydın (serbest metni değişmiş olabilir) sonraki başarısıyla
-      çözülür: değer yanlış değildi, farklı değerli çağrı başka bir kayıttır.
+      tool_failed bu yolla çözülmez: değer yanlış değildi, farklı değerli çağrı başka bir kayıttır.
     """
     last = {r.key: r for r in real}
     first_turn: Dict[Tuple[str, str], int] = {}
@@ -1038,8 +1035,11 @@ def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecor
     for r in last.values():
         if r.success:
             continue
+        if r.status == "tool_failed":
+            out.append(r)
+            continue
         fix = next((k for k, ok in last.items() if ok.success and k not in used and k[0] == r.tool_name
-                    and first_turn[k] > r.turn and (r.status != "tool_failed" or same_record(r, ok))), None)
+                    and first_turn[k] > r.turn), None)
         if fix is None:
             out.append(r)
         else:

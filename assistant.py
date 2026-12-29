@@ -633,6 +633,34 @@ Planlama Kuralları:
             raise PlanningError(f"JSON ayrıştırılamadı: {exc}") from exc
         return AssistantPlan.model_validate(obj)
 
+    @classmethod
+    def _merge_split_tasks(cls, plan: AssistantPlan) -> AssistantPlan:
+        """
+        Planlayıcının birkaç alt isteğe böldüğü aynı işlemi tek alt istekte birleştirir (kural 1).
+        Talimat değer içermediği ve ajan mesajın tamamını gördüğü için bölünen parçaların her biri
+        kayıtların hepsini yapar. Koşulu veya bağımlılığı farklı olanlar ayrı işlemdir; bekleyen
+        veya kısmen yapılmış bir işi sürdürenlerin kapsamı kayıttan gelir, birleştirilmez.
+        """
+        def norm(text: str) -> str:
+            return " ".join(text.casefold().split()).rstrip(".")
+
+        kept: Dict[tuple, AgentTaskPlan] = {}
+        merged_into: Dict[str, str] = {}
+        tasks: List[AgentTaskPlan] = []
+        for t in cls._validate_plan(plan)[0]:       # tekrarlı task_id'ler ayrışsın
+            key = (t.agent_id, norm(t.task_instruction), norm(t.condition), frozenset(t.depends_on))
+            first = None if t.pending_ref or t._resumes else kept.setdefault(key, t)
+            if first is None or first is t:
+                tasks.append(t)
+                continue
+            logger.info(f"[Asistan] Bölünmüş işlem birleştirildi: {t.task_id} -> {first.task_id} ({t.task_instruction})")
+            merged_into[t.task_id] = first.task_id
+            for name in ("user_quotes", "search_queries", "context_refs"):
+                setattr(first, name, list(dict.fromkeys([*getattr(first, name), *getattr(t, name)])))
+        for t in tasks:
+            t.depends_on = list(dict.fromkeys(merged_into.get(d, d) for d in t.depends_on))
+        return plan.model_copy(update={"tasks": tasks})
+
     @staticmethod
     def _validate_plan(
         plan: AssistantPlan, external: Optional[Set[str]] = None
@@ -1437,6 +1465,7 @@ Kurallar:
                 reply = "Merhaba! İK, e-posta, finans, IT ve ofis işlerinizde yardımcı olabilirim."
             return AssistantRun(response=reply, plan=plan)
 
+        plan = self._merge_split_tasks(plan)
         logger.info(f"[Asistan] {len(plan.tasks)} alt istek planlandı:")
         for t in plan.tasks:
             deps = f" | bağımlılık={t.depends_on}" if t.depends_on else ""

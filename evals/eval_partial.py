@@ -92,9 +92,10 @@ SCENARIOS: List[Dict[str, Any]] = [
         {"query": "selin.koc@sirket.com ve baris.un@sirket.com adreslerine ayrı ayrı mail at, sunucu "
                   "taşımasının tamamlandığını haber ver.",
          "fail": [(MAIL, "baris.un", None)], "done": [_M_SELIN], "not_done": [_M_BARIS]}]},
-    {"name": "e) Geçici hata: ikinci denemede oluyor", "final": [_R1, _R2], "turns": [
+    # Araç çalışmadıysa ajan kendiliğinden yeniden denemez; yeniden deneme kullanıcının kararıdır (f, g).
+    {"name": "e) Geçici hata: yeniden denenmez, yapılamadı denir", "final": [_R1], "turns": [
         {"query": f"{_tr(D1)} ve {_tr(D2)} tarihlerinde evden çalışacağım, taleplerimi aç.",
-         "fail": [(REMOTE, D2, 1)], "done": [_R1, _R2], "not_done": []}]},
+         "fail": [(REMOTE, D2, 1)], "done": [_R1], "not_done": [_R2]}]},
     {"name": "f) Kısmi sonuç -> 'olmayanı tekrar dene'", "final": [_R1, _R2], "turns": [
         {"query": f"{_tr(D1)} ve {_tr(D2)} tarihlerinde evden çalışacağım, taleplerimi aç.",
          "fail": [(REMOTE, D2, None)], "done": [_R1], "not_done": [_R2]},
