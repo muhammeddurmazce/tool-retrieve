@@ -171,7 +171,7 @@ def get_hr_policy_document(topic: str) -> str:
 @register_tool("mail", ["Bir kişiye yeni e-posta gönder", "Mail at", "Çalışana günaydın veya bilgilendirme maili gönder"],
                not_for="İleri tarihli gönderim schedule_email, göndermeden kaydetme create_email_draft, mevcut bir maile cevap reply_email ile yapılır.")
 def send_email(recipient: str, subject: str, body: str) -> str:
-    """Belirtilen alıcıya (çalışan adı soyadı veya e-posta adresi) anında yeni e-posta gönderir."""
+    """Belirtilen alıcının e-posta adresine anında yeni e-posta gönderir."""
     return f"E-posta başarıyla gönderildi -> Alıcı: {recipient} | Konu: '{subject}' | İçerik: '{body}'"
 
 @register_tool("mail", ["Gelen kutusunda e-posta ara", "Bana gelen mailleri kontrol et ve listele"], read_only=True)
