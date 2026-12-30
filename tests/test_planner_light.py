@@ -23,7 +23,8 @@ except ImportError:
     _cfg.get_router_llm = _cfg.get_main_llm = _cfg.get_embeddings = _unused
     sys.modules["config"] = _cfg
 
-from assistant import DEFAULT_PROFILE, PROFILES, AgentTaskPlan, AssistantOrchestrator, AssistantPlan  # noqa: E402
+from assistant import (  # noqa: E402
+    DEFAULT_PROFILE, PROFILES, AgentTaskPlan, AssistantOrchestrator, AssistantPlan, PlanningError)
 from conversation import MAX_CONTEXT_TURNS, ConversationState  # noqa: E402
 from specialized_agent import AgentExecutionResult, ToolExecutionRecord  # noqa: E402
 
@@ -285,9 +286,37 @@ class PendingLedgerTests(unittest.TestCase):
     def test_ignored_pending_expires(self):
         chat = self._two_open()
         for i in range(MAX_CONTEXT_TURNS):
-            self.assertEqual(chat.open, ["B1", "B2"])
             chat.say(f"soru {i}", _new("task_1", "hr_agent", f"soru {i}"))
+            self.assertIn(KARGO, chat.final[-1])
+            self.assertEqual(chat.open, ["B1", "B2"])       # hatırlatıldıysa cevaplanabilir
+        chat.say("son soru", _new("task_1", "hr_agent", "son soru"))
+        self.assertIn("[B2]", chat.contexts[-1])
+        self.assertNotIn(KARGO, chat.final[-1])             # düştüğü turda hatırlatılmaz
         self.assertEqual(chat.open, [])
+
+    def test_last_reminder_can_be_answered(self):
+        chat = self._two_open()
+        for i in range(MAX_CONTEXT_TURNS):
+            chat.say(f"soru {i}", _new("task_1", "hr_agent", f"soru {i}"))
+        self.assertIn(KARGO, chat.final[-1])
+        chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+        self.assertEqual(chat.ran[0]["user_quotes"], [KARGO, "adres: Bursa"])
+
+    def test_pending_does_not_expire_when_planning_fails(self):
+        chat = self._two_open()
+        for i in range(MAX_CONTEXT_TURNS):
+            chat.say(f"soru {i}", _new("task_1", "hr_agent", f"soru {i}"))
+        works = chat.orch._plan_tasks
+
+        async def fails(*_a, **_k):
+            raise PlanningError("yanıt gelmedi")
+
+        chat.orch._plan_tasks = fails
+        chat.say("adres: Bursa")
+        self.assertEqual(chat.open, ["B1", "B2"])
+        chat.orch._plan_tasks = works
+        chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+        self.assertEqual(chat.open, [])                     # B2 yapıldı, B1'in süresi doldu
 
     def test_invented_quote_is_not_stored(self):
         chat = _Chat({"kaydet.": "tutar"})

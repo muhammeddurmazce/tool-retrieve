@@ -1003,7 +1003,9 @@ Planlama Kuralları:
             return ""
         handled = {t.pending_ref for t in plan.tasks if t.pending_ref}
         dropped = [p for p in conversation.pending if p.ref in plan.cancelled_pending]
-        still = [p for p in conversation.pending if p.ref not in plan.cancelled_pending and p.ref not in handled]
+        turn = len(conversation.turns) + 1      # işlenmekte olan tur
+        still = [p for p in conversation.pending if p.ref not in plan.cancelled_pending and p.ref not in handled
+                 and not conversation.expires(p, turn)]
         lines: List[str] = []
         if dropped:
             lines.append("- <vazgecilenler> kullanıcının vazgeçtiği işlemlerdir; yapılmayacaklarını kısaca onayla, "
