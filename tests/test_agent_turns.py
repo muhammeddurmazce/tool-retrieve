@@ -27,6 +27,7 @@ except ImportError:
 from langchain_core.messages import AIMessage  # noqa: E402
 
 from specialized_agent import ask_user_for_missing_info, build_agent_registry  # noqa: E402
+from retriever import QueryResolution, ToolRetrievalResult  # noqa: E402
 from tools_pool import ALL_TOOLS  # noqa: E402
 
 
@@ -79,6 +80,63 @@ class WriteTurnTests(unittest.TestCase):
         self.assertIn("eksik bilgi DEĞİLDİR", prompt)
         self.assertIn("Gün veya ay eksikse sor", prompt)
         self.assertIn("yalnızca yılı söylenmemiş tarihler", ask_user_for_missing_info.description)
+
+
+class _FakeRetriever:
+    """Ek aramaya verilen sırayla araç döner."""
+
+    def __init__(self, *names):
+        self.names = list(names)
+
+    async def retrieve(self, need, queries, **_kwargs):
+        return ToolRetrievalResult(tools=[ALL_TOOLS[n] for n in self.names],
+                                   resolutions=[QueryResolution(query=need, candidates=self.names)])
+
+
+POLICY = ("get_hr_policy_document", {"topic": "uzaktan çalışma"})
+SEARCH = ("search_emails", {"query": "Mehmet"})
+FORWARD = ("forward_email", {"email_id": "MSG-1", "recipient": "ahmet@sirket.com"})
+
+
+def search(need, **kwargs):
+    return "search_additional_tools", {"need": need, **kwargs}
+
+
+class ExtraSearchTurnTests(unittest.TestCase):
+    """Ajanın kendi aramasıyla bulduğu okuma aracı, işin kendisiyse işi bitirir; ön adımsa bitirmez."""
+
+    def run_agent(self, llm, agent, bound, found):
+        return asyncio.run(build_agent_registry(llm)[agent].run(
+            task_id="t", task_instruction="Görev.", search_queries=[], retriever=_FakeRetriever(*found),
+            tools=[ALL_TOOLS[n] for n in bound], primary_tools=set(bound[:1]), partial_results=True))
+
+    def test_found_read_that_is_the_job_ends_it(self):
+        llm = _ToolLLM([search("İK politikası sorgulama")], [POLICY], [("no_suitable_tool", {"reason": "bitti"})])
+        res = self.run_agent(llm, "hr_agent", ["request_remote_work"], ["get_hr_policy_document"])
+        self.assertEqual((llm.calls, res.success, res.abstentions), (2, True, []))
+
+    def test_already_bound_tool_ranked_first_does_not_hide_the_found_one(self):
+        # Ajan bağlı araçların işi yapmadığını söyleyerek arıyor: aranan, yeni bağlananların ilkidir.
+        llm = _ToolLLM([search("uzaktan çalışma politikası")], [POLICY], [POLICY])
+        res = self.run_agent(llm, "hr_agent", ["request_remote_work"],
+                             ["request_remote_work", "get_hr_policy_document", "report_sick_leave"])
+        self.assertEqual((llm.calls, res.success), (2, True))
+
+    def test_found_read_that_is_a_preliminary_step_does_not_end_the_job(self):
+        llm = _ToolLLM([search("e-posta arama", preliminary=True)], [SEARCH], [FORWARD])
+        res = self.run_agent(llm, "mail_agent", ["forward_email"], ["search_emails"])
+        self.assertEqual((llm.calls, res.successful_tools), (3, ["search_emails", "forward_email"]))
+
+    def test_preliminary_read_alone_is_not_success(self):
+        for last, code in (([("no_suitable_tool", {"reason": "yok"})], "NO_SUITABLE_TOOL"), ([], "NO_TOOL_EXECUTED")):
+            llm = _ToolLLM([search("e-posta arama", preliminary=True)], [SEARCH], last)
+            res = self.run_agent(llm, "mail_agent", ["forward_email"], ["search_emails"])
+            self.assertEqual((res.success, res.error_code), (False, code))
+
+    def test_lower_ranked_found_read_does_not_end_the_job(self):
+        llm = _ToolLLM([search("e-posta iletme")], [SEARCH], [FORWARD])
+        res = self.run_agent(llm, "mail_agent", ["send_email"], ["forward_email", "search_emails"])
+        self.assertEqual((llm.calls, res.successful_tools), (3, ["search_emails", "forward_email"]))
 
 
 if __name__ == "__main__":
