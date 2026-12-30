@@ -215,6 +215,8 @@ def call_key(tool_name: str, args: Dict[str, Any]) -> Tuple[str, str]:
 
 
 PARTIAL_CODE = "PARTIAL_SUCCESS"
+# İşin kendisiyle ilgisi olmayan, geçici olabilecek nedenler (model yanıt vermedi, bağlantı koptu).
+TRANSIENT_CODES = {"LLM_TIMEOUT", "AGENT_EXECUTION_ERROR", "TOOL_RETRIEVAL_ERROR"}
 DEFERRED_CODE = "DEFERRED_NOT_DONE"     # ertelenen yazma sonra yapılmadı; işin asıl etkisi yok
 # Ajan bunu yalnızca aynı yanıttaki BAŞKA bir çağrı için yeni tur aldıysa görür.
 TOOL_FAILED_NOTE = (
@@ -296,6 +298,9 @@ class AgentExecutionResult:
     # Sonunda çözülmemiş başarısız çağrılar (yalnızca partial_results=True iken dolar).
     failed_calls: List[ToolExecutionRecord] = field(default_factory=list)
     interrupted_by: Optional[str] = None    # iş yarıda kesildiyse nedeni (ör. LLM_TIMEOUT)
+    # Kullanıcının cevapladığı bekleyen iş geçici bir nedenle bitmedi: açık kalır, kullanıcı isterse
+    # yeniden denenir. Orkestratör doldurur; onu bekleyen işlerde de True'dur.
+    retryable: bool = False
 
     def failed_lines(self) -> List[str]:
         """Yapılamayan çağrılar: araç, argümanlar ve neden."""

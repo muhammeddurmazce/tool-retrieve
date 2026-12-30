@@ -40,6 +40,9 @@ MAX_OUTPUT_CHARS = 240
 
 # Kullanıcıdan bilgi bekleyen veya o yüzden henüz çalışmamış işlemler.
 PENDING_CODES = {"NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT"}
+# Cevaplanmış ama geçici bir nedenle (ör. model zaman aşımı) bitmemiş işlem ve onu bekleyen işlem.
+RETRY = "RETRY"
+WAITING_FOR_RETRY = "WAITING_FOR_RETRY"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -93,7 +96,7 @@ class DoneAction:
 class PendingAction:
     instruction: str
     agent_id: str
-    status: str                      # NEEDS_USER_INPUT | WAITING_FOR_DEPENDENCY_INPUT
+    status: str                      # NEEDS_USER_INPUT | WAITING_FOR_DEPENDENCY_INPUT | RETRY | WAITING_FOR_RETRY
     condition: str = ""
     questions: List[str] = field(default_factory=list)
     missing: List[str] = field(default_factory=list)
@@ -160,7 +163,7 @@ class ConversationState:
                                        agent_id=res.agent_id,
                                        search_queries=list(task.search_queries) if task else []))
                 done_ref[res.task_id] = done[-1].ref
-            if res.error_code in PENDING_CODES or (res.partial and res.missing_info):
+            if res.error_code in PENDING_CODES or (res.partial and res.missing_info) or res.retryable:
                 deps = task.depends_on if task else []
                 if keep_pending:
                     # Saklanan alıntılar sonraki turda kullanıcının sözü sayılır; planlayıcının
@@ -169,7 +172,8 @@ class ConversationState:
                 pending.append(PendingAction(
                     instruction=res.task_instruction,
                     agent_id=res.agent_id,
-                    status="NEEDS_USER_INPUT" if res.partial else res.error_code or "",
+                    status="NEEDS_USER_INPUT" if res.missing_info else
+                           RETRY if res.retryable and res.error_code != WAITING_FOR_RETRY else res.error_code or "",
                     condition=res.condition,
                     questions=[m.get("question", "") for m in res.missing_info],
                     missing=[x for m in res.missing_info for x in m.get("missing", [])],
@@ -193,7 +197,7 @@ class ConversationState:
         """
         Kalıcı kaydı bu turun sonucuna göre günceller:
         - vazgeçilen veya bu tur çalışıp sonuçlanan (yapıldı, yapılamadı, koşulu sağlanmadı) kapanır;
-        - yine bilgi bekleyen aynı kimlikle güncellenir;
+        - yine bilgi bekleyen veya geçici bir nedenle bitmeyen (retryable) aynı kimlikle güncellenir;
         - planda anılmayan açık kalır, süresi dolduysa (expires) düşer. Plan yapılamadıysa hiçbiri
           düşmez: kullanıcı tam o mesajda cevaplamış olabilir;
         - yeni bekleyen yeni kimlik alır.
@@ -293,6 +297,9 @@ class ConversationState:
                     line += f" | kullanıcıya sorulan: {' / '.join(p.questions) or '-'}"
                     if p.missing:
                         line += f" | eksik: {', '.join(p.missing)}"
+                elif p.status == RETRY:
+                    line += (" | bilgileri tamam, geçici bir sorun yüzünden bitmedi; kullanıcı yeniden denenmesini "
+                             "isterse kimliğini `pending_ref`'e yaz")
                 else:
                     line += f" | şu işlemin tamamlanmasını bekliyor: {' / '.join(p.waits_for) or '-'}"
                 parts.append(line)

@@ -122,6 +122,7 @@ class _Chat:
 
     def __init__(self, needs, **kw):
         self.needs, self.ran, self.contexts, self.final = needs, [], [], []
+        self.broken = {}      # talimat -> bir kez dönecek başarısız sonucun alanları
         self.state, self.orch = ConversationState(), _orch(**kw)
         chat = self
 
@@ -134,6 +135,8 @@ class _Chat:
                 chat.ran.append(k)
                 res = dict(task_id=k["task_id"], agent_id=self.agent_id, agent_title=self.title,
                            task_instruction=text, output="")
+                if text in chat.broken:
+                    return AgentExecutionResult(**{**res, "success": False, **chat.broken.pop(text)})
                 need = chat.needs.get(text)
                 if need and not any(need in q for q in k["user_quotes"]):
                     return AgentExecutionResult(success=False, error_code="NEEDS_USER_INPUT",
@@ -317,6 +320,78 @@ class PendingLedgerTests(unittest.TestCase):
         chat.orch._plan_tasks = works
         chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
         self.assertEqual(chat.open, [])                     # B2 yapıldı, B1'in süresi doldu
+
+    # ---- cevaplanan bekleyen iş geçici bir nedenle bitmezse
+
+    def test_answered_pending_survives_a_timeout(self):
+        for code in ("LLM_TIMEOUT", "AGENT_EXECUTION_ERROR", "TOOL_RETRIEVAL_ERROR"):
+            chat = self._two_open()
+            chat.broken[f"{KARGO}."] = dict(error_code=code)
+            run = chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+            self.assertEqual(chat.open, ["B1", "B2"])
+            self.assertIn("açık kaldı", AssistantOrchestrator._fallback_response(run.results))
+            chat.say("tekrar dener misin", _answer("B2", "tekrar dener misin"))
+            line = next(x for x in chat.contexts[-1].splitlines() if x.startswith("- [B2]"))
+            self.assertIn("geçici bir sorun", line)
+            self.assertNotIn("kullanıcıya sorulan", line)       # cevaplanmış soru yeniden sorulmaz
+            self.assertEqual(chat.ran[0]["user_quotes"], [KARGO, "adres: Bursa", "tekrar dener misin"])
+            self.assertEqual(chat.open, ["B1"])
+
+    def test_unanswered_retry_is_reminded(self):
+        chat = self._two_open()
+        chat.broken[f"{KARGO}."] = dict(error_code="LLM_TIMEOUT")
+        chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+        chat.say("soru", _new("task_1", "hr_agent", "soru"))
+        self.assertIn("isterse yeniden denenecek", chat.final[-1])
+
+    def test_lasting_failure_still_closes(self):
+        for code in ("TOOL_EXECUTION_FAILED", "NO_SUITABLE_TOOL", "CONDITION_NOT_MET", "MAX_ITERATIONS_REACHED"):
+            chat = self._two_open(no_tool_recovery="off")
+            chat.broken[f"{KARGO}."] = dict(error_code=code)
+            chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+            self.assertEqual(chat.open, ["B1"])
+
+    def test_first_request_that_times_out_is_not_pending(self):
+        chat = _Chat({})
+        chat.broken["kaydet."] = dict(error_code="LLM_TIMEOUT")
+        chat.say("kaydet", _new("a", "finance_agent", "kaydet"))
+        self.assertEqual(chat.open, [])
+
+    def test_dependents_wait_for_the_retry(self):
+        chat = _Chat({"kaydet.": "tutar"})
+        chat.say("kaydet, bildir", _new("b", "finance_agent", "kaydet"), _new("c", "mail_agent", "bildir", ["b"]))
+        chat.broken["kaydet."] = dict(error_code="LLM_TIMEOUT")
+        run = chat.say("tutar 5", _answer("B1", "tutar 5"))
+        self.assertEqual([r.error_code for r in run.results], ["LLM_TIMEOUT", "WAITING_FOR_RETRY"])
+        self.assertEqual(chat.open, ["B1", "B2"])
+        chat.say("tekrar dene", _answer("B1", "tekrar dene"))
+        self.assertEqual([r["task_instruction"] for r in chat.ran], ["kaydet.", "bildir."])
+        self.assertEqual(chat.open, [])
+
+    def test_done_part_is_marked_when_the_rest_is_retried(self):
+        def record(date, status, **kw):
+            return ToolExecutionRecord(tool_name="request_remote_work", status=status, args={"date": date}, **kw)
+
+        done, left = record("D1", "ok", output="D1 onaylandı"), record("D2", "error", error="geçersiz")
+        chat = _Chat({"kaydet.": "tutar"})
+        chat.say("kaydet, bildir", _new("b", "finance_agent", "kaydet"), _new("c", "mail_agent", "bildir", ["b"]))
+        chat.broken["kaydet."] = dict(partial=True, error_code="PARTIAL_SUCCESS", interrupted_by="LLM_TIMEOUT",
+                                      execution_records=[done, left], failed_calls=[left])
+        chat.say("tutar 5", _answer("B1", "tutar 5"))
+        self.assertEqual([r["task_instruction"] for r in chat.ran], ["kaydet."])     # bağlı iş kalanı bekler
+        self.assertEqual(chat.open, ["B1", "B2"])
+        chat.say("tekrar dene", _answer("B1", "tekrar dene"))
+        lines = chat.ran[0]["previous_results"].splitlines()
+        self.assertTrue(any("tekrar yapma" in x and "D1 onaylandı" in x for x in lines))
+        self.assertTrue(any("YAPILAMADI" in x and "D2" in x and "tekrar yapma" not in x for x in lines))
+
+    def test_write_without_partial_results_is_not_reopened(self):
+        # Kısmi sonuç kapalıyken yapılan yazma kayda geçmez; iş açık kalsa yazma tekrarlanırdı.
+        chat = self._two_open(partial_results=False)
+        chat.broken[f"{KARGO}."] = dict(error_code="LLM_TIMEOUT", execution_records=[
+            ToolExecutionRecord(tool_name="request_remote_work", status="ok", output="oldu")])
+        chat.say("adres: Bursa", _answer("B2", "adres: Bursa"))
+        self.assertEqual(chat.open, ["B1"])
 
     def test_invented_quote_is_not_stored(self):
         chat = _Chat({"kaydet.": "tutar"})
