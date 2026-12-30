@@ -13,6 +13,7 @@ from conversation import ConversationState, DoneAction, PendingAction, quote_fou
 from retriever import DomainToolRetriever, ToolRetrievalResult
 from tools_pool import TOOL_DOMAINS
 from specialized_agent import (
+    DEFERRED_CODE,
     PARTIAL_CODE,
     AgentExecutionResult,
     ApprovalCallback,
@@ -1273,6 +1274,7 @@ Planlama Kuralları:
         "WAITING_FOR_DEPENDENCY_INPUT": "ÖNCEKİ İŞLEM KULLANICIDAN BİLGİ BEKLEDİĞİ İÇİN HENÜZ YAPILMADI",
         "NO_SUITABLE_TOOL": "UYGUN ARAÇ YOK, YAPILAMADI",
         PARTIAL_CODE: "KISMEN YAPILDI",
+        DEFERRED_CODE: "BAŞARISIZ (ertelenen işlem sonra yapılmadı)",
     }
     _NOT_AN_ERROR = {"NEEDS_USER_INPUT", "CONDITION_NOT_MET", "SKIPPED_BY_CONDITION", "WAITING_FOR_DEPENDENCY_INPUT",
                      PARTIAL_CODE}
@@ -1305,7 +1307,7 @@ Planlama Kuralları:
                 lines.append("   İşlem yarıda kesildi; araç çıktılarında görünmeyen kısım yapılmadı.")
             if res.condition_not_met:
                 lines.append(f"   Koşulun sağlanmama nedeni: {res.condition_not_met}")
-            if res.deferred_tools and not res.success:
+            if res.deferred_tools and not res.success and not res.failed_calls:
                 lines.append(f"   Ertelenip yapılmayan işlemler: {res.deferred_tools}")
             if res.abstentions:
                 lines.append("   Uygun araç olmama nedeni: " + " | ".join(res.abstentions))

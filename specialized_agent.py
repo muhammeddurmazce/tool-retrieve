@@ -3,7 +3,7 @@ import json
 import logging
 import re
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -215,6 +215,7 @@ def call_key(tool_name: str, args: Dict[str, Any]) -> Tuple[str, str]:
 
 
 PARTIAL_CODE = "PARTIAL_SUCCESS"
+DEFERRED_CODE = "DEFERRED_NOT_DONE"     # ertelenen yazma sonra yapılmadı; işin asıl etkisi yok
 # Ajan bunu yalnızca aynı yanıttaki BAŞKA bir çağrı için yeni tur aldıysa görür.
 TOOL_FAILED_NOTE = (
     "Hata araçtan kaynaklandı. Bu kayıt yapılamadı olarak kaydedildi ve kullanıcıya bildirilecek; "
@@ -274,7 +275,7 @@ class AgentExecutionResult:
     executed_tools: List[str] = field(default_factory=list)
     successful_tools: List[str] = field(default_factory=list)
     failed_tools: List[str] = field(default_factory=list)
-    deferred_tools: List[str] = field(default_factory=list)
+    deferred_tools: List[str] = field(default_factory=list)   # ertelenip sonra yapılmamış yazmalar
     abstentions: List[str] = field(default_factory=list)   # no_suitable_tool nedenleri
     # Kullanıcıya sorulacak sorular (ask_user_for_missing_info). Her öğe:
     # {"missing": [...], "question": "..."}
@@ -915,6 +916,10 @@ ZORUNLU YÜRÜTME KURALLARI:
                 ) for q in open_addresses)
                 forced_error = None
             real = [r for r in records if r.is_real_call]
+            cond_reasons = [r.output for r in records if r.status == "condition_not_met"]
+            # Ertelenip yapılmamış yazmalar: iş yapılmış sayılmaz. Koşul sağlanmadıysa bilerek yapılmadılar.
+            not_done = [] if cond_reasons else [
+                replace(r, error="ertelendi ve sonra yapılmadı") for r in open_deferred(records)]
             if partial_results:
                 open_failures = unresolved_calls(real)
                 writes = [r for r in real if not self._is_read_only_tool(r.tool_name)]
@@ -922,6 +927,8 @@ ZORUNLU YÜRÜTME KURALLARI:
                 failed_calls = [r for r in open_failures if r in writes] if writes else open_failures
                 asked = [dict(r.args) for r in records if r.status == "needs_info"]
                 wrote = any(r.success for r in writes)
+                if wrote or not asked:      # hiç yazma yoksa ve soru sorulduysa işin tamamı cevabı bekliyor
+                    failed_calls = failed_calls + not_done
                 # Yazma yoksa: aynı okuma birkaç kayıt için istendi ve yalnızca bir kısmı geldi.
                 read_some = not writes and bool(
                     {r.tool_name for r in failed_calls} & {r.tool_name for r in real if r.success})
@@ -935,7 +942,7 @@ ZORUNLU YÜRÜTME KURALLARI:
                         executed_tools=[r.tool_name for r in records if r.tool_name not in SPECIAL_TOOL_NAMES],
                         successful_tools=[r.tool_name for r in real if r.success],
                         failed_tools=[r.tool_name for r in failed_calls],
-                        deferred_tools=[r.tool_name for r in records if r.status == "deferred"],
+                        deferred_tools=[r.tool_name for r in not_done],
                         missing_info=asked, failed_calls=failed_calls,
                         selected_tool_domains=sorted({TOOL_DOMAINS.get(t.name, "unknown") for t in current_tools}),
                         execution_records=list(records),
@@ -959,10 +966,8 @@ ZORUNLU YÜRÜTME KURALLARI:
             successful = [r.tool_name for r in real if r.success]
             successful_write = any(not self._is_read_only_tool(n) for n in successful)
             failed = [r.tool_name for r in records if r.status in {"error", "tool_failed", "denied", "rejected"}]
-            deferred = [r.tool_name for r in records if r.status == "deferred"]
             abstentions = [r.output for r in records if r.status == "abstain"]
             missing_info = [dict(r.args) for r in records if r.status == "needs_info"]
-            cond_reasons = [r.output for r in records if r.status == "condition_not_met"]
 
             code = err = None
             if forced_error:
@@ -977,7 +982,7 @@ ZORUNLU YÜRÜTME KURALLARI:
                     m["question"] for m in missing_info
                 )
             elif requires_tool_execution:
-                success = any(r.success for r in job_calls) and not unresolved
+                success = any(r.success for r in job_calls) and not unresolved and not not_done
             else:
                 success = not unresolved and bool(final_summary)
 
@@ -988,6 +993,10 @@ ZORUNLU YÜRÜTME KURALLARI:
                     code, err = "NO_TOOL_EXECUTED", "Görev, başarılı bir araç çağrısı üretmeden sona erdi."
                 elif any(last_status[n] == "denied" for n in unresolved):
                     code, err = "USER_DENIED", "Kullanıcı işlemi onaylamadı."
+                elif not unresolved and not_done and abstentions:
+                    code, err = "NO_SUITABLE_TOOL", "Uygun araç yok: " + " | ".join(abstentions)
+                elif not unresolved and not_done:
+                    code, err = DEFERRED_CODE, "Ertelenen işlem sonra yapılmadı."
                 else:
                     code, err = "TOOL_EXECUTION_FAILED", "Bir veya daha fazla araç çağrısı başarısız oldu."
 
@@ -998,7 +1007,7 @@ ZORUNLU YÜRÜTME KURALLARI:
                 executed_tools=[r.tool_name for r in records if r.tool_name not in SPECIAL_TOOL_NAMES],
                 successful_tools=successful,
                 failed_tools=failed,
-                deferred_tools=deferred,
+                deferred_tools=[r.tool_name for r in not_done],
                 abstentions=abstentions,
                 missing_info=missing_info,
                 condition_not_met=" | ".join(cond_reasons) or None,
