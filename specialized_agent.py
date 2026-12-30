@@ -111,8 +111,8 @@ def condition_not_met(reason: str) -> str:
 
 
 @tool
-def search_additional_tools(need: str) -> str:
-    """Sana bağlanan araçlardan hiçbiri görevi karşılamıyorsa, işi kısa bir kurumsal ifadeyle tarif ederek (ör. 'kayıp eşya bildirimi') kendi alanında uygun aracı arar ve bağlar. Bulunan araçları bir sonraki turda çağırabilirsin."""
+def search_additional_tools(need: str, preliminary: bool) -> str:
+    """Sana bağlanan araçlardan hiçbiri görevi karşılamıyorsa, işi kısa bir kurumsal ifadeyle tarif ederek (ör. 'kayıp eşya bildirimi') kendi alanında uygun aracı arar ve bağlar. Bulunan araçları bir sonraki turda çağırabilirsin. 'preliminary': aradığın araç GÖREV'in kendisini yapacaksa false; yalnızca görevden önce gereken bir bilgiyi getirecekse (ör. iptal edilecek kaydın numarasını bulmak) ve asıl işlemi ondan sonra başka bir araçla yapacaksan true."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
@@ -682,7 +682,8 @@ ZORUNLU YÜRÜTME KURALLARI:
         kullanır; verilmezse retriever ile kendi alanında arama yapar.
 
         primary_tools: alt isteğin arama ifadelerinde İLK sırada çıkan araçlar
-        (isteğin kendisi). Böyle bir okuma aracı başarıyla çalışınca iş biter;
+        (isteğin kendisi). Ajanın kendi aramasıyla bulduğu araç da, ön adım için aranmadıysa,
+        böyledir. Böyle bir okuma aracı başarıyla çalışınca iş biter;
         yazma araçlarında ise herhangi biri başarıyla çalışınca iş biter. Ajan
         kullanıcıyla konuşmadığı için ek bir "özet" turu yapılmaz.
         """
@@ -757,6 +758,7 @@ ZORUNLU YÜRÜTME KURALLARI:
 
         records: List[ToolExecutionRecord] = []
         done_writes: Optional[Set[Tuple[str, str]]] = set() if partial_results else None
+        preliminary_reads: Set[str] = set()   # ajanın ön adım için arayıp bulduğu okuma araçları
         nudged = False
 
         async def handle_special(call: dict) -> Tuple[ToolMessage, ToolExecutionRecord]:
@@ -800,13 +802,16 @@ ZORUNLU YÜRÜTME KURALLARI:
 
         async def handle_meta(call: dict) -> Tuple[ToolMessage, ToolExecutionRecord]:
             nonlocal tool_searches_used, llm_with_tools
-            need = str((call.get("args") or {}).get("need", "")).strip()
+            call_args = call.get("args") or {}
+            need = str(call_args.get("need", "")).strip()
+            preliminary = str(call_args.get("preliminary", "")).strip().lower() == "true"
             call_id = call.get("id", "")
 
             def meta(text: str) -> Tuple[ToolMessage, ToolExecutionRecord]:
                 return (ToolMessage(content=text, tool_call_id=call_id),
                         ToolExecutionRecord(tool_name=META_TOOL_NAME, status="meta",
-                                            args={"need": need}, output=text))
+                                            args={"need": need, **({"preliminary": True} if preliminary else {})},
+                                            output=text))
 
             if tool_searches_used >= self.max_tool_searches or not need:
                 return meta("Ek araç arama hakkı doldu veya arama ifadesi boş.")
@@ -835,6 +840,12 @@ ZORUNLU YÜRÜTME KURALLARI:
             llm_with_tools = bind(current_tools)
             if not new_tools:
                 return meta(f"'{need}' için uygun yeni araç bulunamadı.")
+            # Ajan bağlı araçların görevi karşılamadığını söyleyerek arar: yeni bağlananların ilki,
+            # ilk aramadaki gibi, işin kendisidir. Ön adım için aradıysa iş onunla bitmez.
+            if preliminary:
+                preliminary_reads.update(t.name for t in new_tools if self._is_read_only_tool(t.name))
+            else:
+                primary.update(primary_tools_of(found, {t.name for t in new_tools}))
             notes.append(f"Ajan ek araç buldu: {[t.name for t in new_tools]} ('{need}')")
             return meta("Yeni bağlanan araçlar: " + "; ".join(f"{t.name}: {t.description}" for t in new_tools))
 
@@ -913,6 +924,8 @@ ZORUNLU YÜRÜTME KURALLARI:
                 # Yazma yapıldıysa (ve kısmi değilse) kalan hatalar yardımcı okumalardandır.
                 unresolved = [] if wrote else [r.tool_name for r in open_failures]
 
+            # Ajanın kendisinin "ön adım" dediği bir okuma, görevin yapıldığı anlamına gelmez.
+            job_calls = [r for r in real if r.tool_name not in preliminary_reads]
             successful = [r.tool_name for r in real if r.success]
             successful_write = any(not self._is_read_only_tool(n) for n in successful)
             failed = [r.tool_name for r in records if r.status in {"error", "tool_failed", "denied", "rejected"}]
@@ -934,14 +947,14 @@ ZORUNLU YÜRÜTME KURALLARI:
                     m["question"] for m in missing_info
                 )
             elif requires_tool_execution:
-                success = bool(successful) and not unresolved
+                success = any(r.success for r in job_calls) and not unresolved
             else:
                 success = not unresolved and bool(final_summary)
 
             if not success and code is None:
-                if not real and abstentions:
+                if not job_calls and not unresolved and abstentions:
                     code, err = "NO_SUITABLE_TOOL", "Uygun araç yok: " + " | ".join(abstentions)
-                elif not real:
+                elif not job_calls and not unresolved:
                     code, err = "NO_TOOL_EXECUTED", "Görev, başarılı bir araç çağrısı üretmeden sona erdi."
                 elif any(last_status[n] == "denied" for n in unresolved):
                     code, err = "USER_DENIED", "Kullanıcı işlemi onaylamadı."
