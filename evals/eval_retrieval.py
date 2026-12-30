@@ -1045,7 +1045,8 @@ async def _agent_decision(
     from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
     from specialized_agent import (
         ABSTAIN_TOOL_NAME, CONDITION_TOOL_NAME, NEEDS_INFO_TOOL_NAME, SpecializedAgent,
-        ask_user_for_missing_info, condition_not_met, invalid_email_arg, no_suitable_tool,
+        ask_user_for_missing_info, bad_address_note, condition_not_met, invalid_email_arg, mentions_email,
+        no_suitable_tool,
     )
     from tools_pool import READ_ONLY_TOOLS
 
@@ -1070,12 +1071,16 @@ async def _agent_decision(
             instruction, condition, user_message, "", user_quotes)),
     ]
     allowed = {t.name for t in tools}
+    fix_turn = None     # geçersiz adresin ajana geri verildiği tur
     try:
         for turn in range(1, max_turns + 1):
             ai = await llm_trace.call(f"{agent.agent_id} / tur {turn}", llm, messages, per_query_timeout)
             calls = ai.tool_calls or []
             if not calls:
                 out["text"] = str(ai.content or "")[:200]
+                if fix_turn is not None:    # düzeltmeden bitirdi: gerçek akış adresi kullanıcıya sorar
+                    out["asked"].append(["e-posta adresi"])
+                    out["asked_text"].append("recipient e-posta adresi")
                 break
             messages.append(ai)
             stop = False
@@ -1094,9 +1099,17 @@ async def _agent_decision(
                     messages.append(ToolMessage(content="Kaydedildi.", tool_call_id=c.get("id", "")))
                 elif invalid_email_arg(c.get("args") or {}) is not None:
                     # Gerçek akıştaki kod güvencesi (SpecializedAgent): e-posta alanında geçerli
-                    # adres yoksa çağrı çalıştırılmaz, kullanıcıya adres sorulur. Ölçüm de
-                    # bunu "bilgi istedi" sayar; modelin isteği email_guard'da görünür.
+                    # adres yoksa çağrı çalıştırılmaz: mesajda bir adres varsa bir kez ajana geri
+                    # verilir, yoksa (veya ajan düzeltmezse) kullanıcıya sorulur. Ölçüm de bunu
+                    # "bilgi istedi" sayar; modelin isteği email_guard'da görünür.
                     field_name, value = invalid_email_arg(c.get("args") or {})
+                    if fix_turn in (None, turn) and turn < max_turns and mentions_email(messages[1].content):
+                        fix_turn = turn
+                        out["email_guard"].append(f"{name}.{field_name}={value!r} (ajana geri verildi)")
+                        messages.append(ToolMessage(
+                            content=f"'{field_name}' geçerli bir e-posta adresi değil ({value!r}); "
+                                    f"işlem YAPILMADI.\n{bad_address_note()}", tool_call_id=c.get("id", "")))
+                        continue
                     out["asked"].append([f"{value} e-posta adresi" if value else "e-posta adresi"])
                     out["asked_text"].append(f"{field_name} e-posta adresi")
                     out["email_guard"].append(f"{name}.{field_name}={value!r}")

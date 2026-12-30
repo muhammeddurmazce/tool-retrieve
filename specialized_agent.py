@@ -64,7 +64,9 @@ ApprovalCallback = Callable[[str, Dict[str, Any]], Awaitable[bool]]
 
 # E-posta adresi beklenen argümanlar. Model bazen kişi adını adres yerine
 # yazıyor ("Mehmet ULAŞ"); adres tahmin edilemeyeceği için böyle bir çağrı
-# çalıştırılmaz, kullanıcıya adres sorulur.
+# çalıştırılmaz. Ajanın elindeki metinde bir adres varsa çağrı bir kez ajana geri
+# verilir (adres söylenmiş ama ajan adı yazmış olabilir); yoksa veya ajan
+# düzeltmezse kullanıcıya sorulur.
 EMAIL_ARG_NAMES = {"recipient", "sender_email", "member_email", "cc", "bcc"}
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -79,6 +81,27 @@ def invalid_email_arg(tool_args: Dict[str, Any]) -> Optional[Tuple[str, str]]:
         if not parts or bad:
             return name, (bad[0] if bad else "")
     return None
+
+
+def mentions_email(text: str) -> bool:
+    return bool(re.search(r"[^@\s]+@[^@\s]+\.[^@\s]+", text or ""))
+
+
+def bad_address_note() -> str:
+    """Geçersiz adresli çağrı ajana geri verilirken eklenen yönerge (kullanıcı yanıtına girmez)."""
+    return (
+        "Bu kişinin adresi kullanıcının sözlerinde veya elindeki veride açıkça yazıyorsa yalnızca bu çağrıyı "
+        "o adresle yinele. Yazmıyorsa adresi tahmin etme, başka birinin adresini kullanma; "
+        f"{NEEDS_INFO_TOOL_NAME} ile sor."
+    )
+
+
+def address_question(value: str) -> Dict[str, Any]:
+    """Geçerli adres yazılmamış çağrı için kullanıcıya sorulacak soru."""
+    return {
+        "missing": [f"{value} e-posta adresi" if value else "e-posta adresi"],
+        "question": f"{value} kişisinin e-posta adresi nedir?" if value else "Gönderilecek e-posta adresi nedir?",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +229,8 @@ class ToolExecutionRecord:
     tool_name: str
     # error: çağrı bu değerlerle kabul edilmedi (değer düzeltilebilir).
     # tool_failed: araç çalışmadı; ajanın düzeltebileceği bir şey yok, kayıt için iş biter.
-    # ok | error | tool_failed | rejected | deferred | denied | duplicate | meta | abstain | needs_info | condition_not_met
+    # invalid_address: adres alanında adres yok; çağrı çalıştırılmadan düzeltmesi için ajana geri verildi.
+    # ok | error | tool_failed | invalid_address | rejected | deferred | denied | duplicate | meta | abstain | needs_info | condition_not_met
     status: str
     args: Dict[str, Any] = field(default_factory=dict)
     output: str = ""
@@ -339,8 +363,12 @@ class SpecializedAgent:
         tool_call: dict,
         allowed_tool_names: Set[str],
         approval_callback: Optional[ApprovalCallback],
+        return_bad_address: bool = False,
     ) -> Tuple[ToolMessage, ToolExecutionRecord]:
-        """Tek bir tool çağrısını allowlist ve onay kontrolüyle çalıştırır."""
+        """
+        Tek bir tool çağrısını allowlist ve onay kontrolüyle çalıştırır.
+        return_bad_address: geçersiz e-posta adresi kullanıcıya sorulmadan önce ajana geri verilir.
+        """
 
         tool_name = tool_call.get("name", "")
         tool_args = tool_call.get("args", {}) or {}
@@ -365,20 +393,22 @@ class SpecializedAgent:
 
         bad_email = invalid_email_arg(tool_args)
         if bad_email:
+            field_name, value = bad_email
+            if return_bad_address:
+                return _fail(
+                    "invalid_address", f"'{field_name}' geçerli bir e-posta adresi değil ({value!r}); işlem YAPILMADI.",
+                    bad_address_note(),
+                )
             # Adres uydurulamaz: çağrı çalıştırılmaz, kullanıcıya sorulur
             # (ask_user_for_missing_info ile aynı sonuç, ek LLM turu olmadan).
-            field_name, value = bad_email
-            question = (f"{value} kişisinin e-posta adresi nedir?" if value
-                        else "Gönderilecek e-posta adresi nedir?")
-            missing = [f"{value} e-posta adresi" if value else "e-posta adresi"]
+            asked = address_question(value)
             logger.info(f" <- [{self.title} | Bilgi gerekli] '{field_name}' geçerli bir e-posta adresi "
-                        f"değil ({value!r}); çağrı çalıştırılmadı. Soru: {question}")
+                        f"değil ({value!r}); çağrı çalıştırılmadı. Soru: {asked['question']}")
             return (
                 ToolMessage(content=f"'{field_name}' geçerli bir e-posta adresi değil; işlem yapılmadı, "
                                     "adres kullanıcıya sorulacak.", tool_call_id=tool_call_id),
                 ToolExecutionRecord(
-                    tool_name=NEEDS_INFO_TOOL_NAME, status="needs_info",
-                    args={"missing": missing, "question": question}, output=question,
+                    tool_name=NEEDS_INFO_TOOL_NAME, status="needs_info", args=asked, output=asked["question"],
                 ),
             )
 
@@ -421,6 +451,7 @@ class SpecializedAgent:
         approval_callback: Optional[ApprovalCallback],
         handle_special: Callable[[dict], Awaitable[Tuple[ToolMessage, ToolExecutionRecord]]],
         done_writes: Optional[Set[Tuple[str, str]]] = None,
+        return_bad_address: bool = False,
     ) -> List[Tuple[ToolMessage, ToolExecutionRecord]]:
         """
         - Meta araç ve salt-okuma araçları "okuma" sayılır.
@@ -444,7 +475,7 @@ class SpecializedAgent:
         async def run(call: dict):
             if call.get("name") in SPECIAL_TOOL_NAMES:
                 return await handle_special(call)
-            return await self._execute_tool_call(call, allowed_tool_names, approval_callback)
+            return await self._execute_tool_call(call, allowed_tool_names, approval_callback, return_bad_address)
 
         results_by_id: Dict[int, Tuple[ToolMessage, ToolExecutionRecord]] = {}
 
@@ -865,7 +896,8 @@ ZORUNLU YÜRÜTME KURALLARI:
             """
             Ek LLM turu gerekmeden iş bitti mi?
             - Koşul sağlanmadı / bilgi istendi / uygun araç yok -> bitti.
-            - Ertelenen veya kabul edilmeyen (error, denied) çağrı varsa -> bitmedi (model düzeltsin).
+            - Ertelenen veya kabul edilmeyen (error, invalid_address, denied) çağrı varsa -> bitmedi
+              (model düzeltsin).
             - Araç çalışmadıysa (tool_failed) -> bitti: ajanın vereceği karar yok, sonuç kayıtta.
               Yeniden deneme kullanıcının kararıdır (sohbette "bir daha dene").
             - Başarılı bir YAZMA çağrısı -> bitti (alt isteğin etkisi gerçekleşti).
@@ -874,7 +906,7 @@ ZORUNLU YÜRÜTME KURALLARI:
             """
             if any(r.status in TERMINAL_SPECIAL_STATUSES for r in turn):
                 return True
-            if any(r.status in {"deferred", "error", "denied"} for r in turn) or pending_deferred():
+            if any(r.status in {"deferred", "error", "invalid_address", "denied"} for r in turn) or pending_deferred():
                 return False
             if any(r.status == "tool_failed" for r in turn):
                 return True
@@ -884,6 +916,14 @@ ZORUNLU YÜRÜTME KURALLARI:
             return any(r.tool_name in primary for r in ok)
 
         def build(final_summary: str, forced_error: Optional[Tuple[str, str]] = None) -> AgentExecutionResult:
+            open_addresses = unfixed_addresses(records)
+            if open_addresses:
+                # Ajan adresi düzeltmedi ve sormadı (ya da düzeltme turu yarıda kaldı): soru kaybolmaz.
+                records.extend(ToolExecutionRecord(
+                    tool_name=NEEDS_INFO_TOOL_NAME, status="needs_info", args=q, output=q["question"],
+                    turn=records[-1].turn,
+                ) for q in open_addresses)
+                forced_error = None
             real = [r for r in records if r.is_real_call]
             if partial_results:
                 open_failures = unresolved_calls(real)
@@ -1006,6 +1046,11 @@ ZORUNLU YÜRÜTME KURALLARI:
                 results = await self._execute_tool_calls(
                     ai_message.tool_calls, allowed_tool_names, approval_callback, handle_special,
                     done_writes=done_writes,
+                    # Düzeltme hakkı bir turdur ve yalnızca ajanın gördüğü metinde bir adres varsa verilir.
+                    return_bad_address=(
+                        not any(r.status == "invalid_address" for r in records)
+                        and any(mentions_email(str(m.content)) for m in messages[1:])
+                    ),
                 )
                 turn: List[ToolExecutionRecord] = []
                 for tool_message, record in results:
@@ -1057,6 +1102,29 @@ def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecor
             out.append(r)
         else:
             used.add(fix)
+    return out
+
+
+def unfixed_addresses(records: List[ToolExecutionRecord]) -> List[Dict[str, Any]]:
+    """
+    Ajana geri verilip sonuçsuz kalan geçersiz adresler için kullanıcıya sorulacak sorular.
+    Ajan sonra soru sorduysa, koşul sağlanmadıysa veya uygun araç yok dediyse soru eklenmez.
+    Aynı aracın sonraki turdaki her yeni çağrısı (sonucu ne olursa olsun) bir adresi çözer.
+    """
+    returned = {r.key: r for r in records if r.status == "invalid_address"}
+    if not returned or any(r.status in TERMINAL_SPECIAL_STATUSES for r in records):
+        return []
+    retries: Dict[str, Set[Tuple[str, str]]] = {}
+    turn = max(r.turn for r in returned.values())
+    for r in records:
+        if r.is_real_call and r.turn > turn:
+            retries.setdefault(r.tool_name, set()).add(r.key)
+    out: List[Dict[str, Any]] = []
+    for r in returned.values():
+        if retries.get(r.tool_name):
+            retries[r.tool_name].pop()
+        else:
+            out.append(address_question((invalid_email_arg(r.args) or ("", ""))[1]))
     return out
 
 

@@ -63,7 +63,7 @@ def mail(to):
 
 class PartialResultTests(unittest.TestCase):
     def run_agent(self, llm, fail=(), fail_times=99, exc=RuntimeError, mail_fail_once=False,
-                  tools=("request_remote_work",), partial=True, agent="hr_agent", primary=None):
+                  tools=("request_remote_work",), partial=True, agent="hr_agent", primary=None, said=""):
         self.written, left = [], {d: fail_times for d in fail}
 
         @tool
@@ -88,7 +88,7 @@ class PartialResultTests(unittest.TestCase):
         with mock.patch.dict(ALL_TOOLS, {"request_remote_work": request_remote_work, "send_email": send_email}):
             return asyncio.run(build_agent_registry(llm)[agent].run(
                 task_id="t1", task_instruction="Talep gir.", search_queries=[], tools=[ALL_TOOLS[t] for t in tools],
-                primary_tools=set(primary or tools), partial_results=partial))
+                primary_tools=set(primary or tools), partial_results=partial, user_message=said))
 
     def record(self, res, agent="hr_agent", state=None):
         state = state or ConversationState()
@@ -164,6 +164,45 @@ class PartialResultTests(unittest.TestCase):
         self.assertIn(D1, ctx)
         self.assertIn("YAPILAMADI", ctx)
         self.assertEqual(state.pending, [])
+
+    def mail_run(self, *turns, said="Doruk'a yaz, adresi doruk@ornek.com", **kw):
+        llm = _LLM(*turns)
+        res = self.run_agent(llm, tools=("send_email",), agent="mail_agent", said=said, **kw)
+        return llm, res, [r.args["recipient"] for r in res.execution_records if r.success]
+
+    def test_bad_address_is_returned_to_the_agent_once(self):
+        llm, res, sent = self.mail_run([mail("Doruk Ergin")], [mail("doruk@ornek.com")])
+        self.assertEqual((llm.n, res.success, res.missing_info, sent), (2, True, [], ["doruk@ornek.com"]))
+        # Düzeltilmezse eskisi gibi kullanıcıya sorulur; üçüncü tur verilmez.
+        llm, res, sent = self.mail_run([mail("Doruk Ergin")], [mail("Doruk Bey")], [mail("doruk@ornek.com")])
+        self.assertEqual((llm.n, res.error_code, sent), (2, "NEEDS_USER_INPUT", []))
+        self.assertEqual(len(res.missing_info), 1)
+
+    def test_no_extra_turn_when_no_address_was_given(self):
+        llm, res, _ = self.mail_run([mail("Doruk Ergin")], [mail("uydurma@ornek.com")], said="Doruk'a yaz")
+        self.assertEqual((llm.n, res.error_code), (1, "NEEDS_USER_INPUT"))
+        self.assertIn("Doruk Ergin", res.missing_info[0]["question"])
+
+    def test_question_is_not_lost_when_the_agent_does_not_fix_it(self):
+        for second in ([], asyncio.TimeoutError()):     # düz metinle bitirdi / yanıt gelmedi
+            _, res, _ = self.mail_run([mail("Doruk Ergin")], second)
+            self.assertEqual((res.error_code, len(res.missing_info)), ("NEEDS_USER_INPUT", 1))
+        # İki geçersiz adresten yalnızca biri düzeltildi: iş "yapıldı" sayılmaz, kalan sorulur.
+        _, res, sent = self.mail_run([mail("Doruk"), mail("Can")], [mail("doruk@ornek.com")])
+        self.assertEqual((res.partial, res.success, sent, len(res.missing_info)), (True, False, ["doruk@ornek.com"], 1))
+
+    def test_one_good_one_bad_address_in_the_same_reply(self):
+        _, res, sent = self.mail_run([mail("a@ornek.com"), mail("Doruk")], [mail("a@ornek.com"), mail("doruk@ornek.com")])
+        self.assertEqual((res.success, sent), (True, ["a@ornek.com", "doruk@ornek.com"]))
+        ask = ("ask_user_for_missing_info", {"missing": ["adres"], "question": "Can'ın adresi nedir?"})
+        _, res, sent = self.mail_run([mail("a@ornek.com"), mail("Can")], [ask])
+        self.assertEqual((res.partial, sent, [m["question"] for m in res.missing_info]),
+                         (True, ["a@ornek.com"], ["Can'ın adresi nedir?"]))
+        self.assertEqual(res.failed_calls, [])
+
+    def test_failure_after_fixing_the_address_does_not_ask_again(self):
+        _, res, _ = self.mail_run([mail("Doruk")], [mail("doruk@ornek.com")], mail_fail_once=True)
+        self.assertEqual((res.error_code, res.missing_info), ("TOOL_EXECUTION_FAILED", []))
 
     def test_partial_with_missing_address_stays_pending(self):
         res = self.run_agent(_LLM([mail("a@ornek.com"), mail("Can Er")]), tools=("send_email",), agent="mail_agent")
