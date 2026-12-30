@@ -246,6 +246,9 @@ class ToolExecutionRecord:
         """Aynı araç + aynı argümanlar = aynı kayıt."""
         return call_key(self.tool_name, self.args)
 
+    def call_text(self) -> str:
+        return f"{self.tool_name}({json.dumps(self.args, ensure_ascii=False, default=str)})"
+
     @property
     def is_real_call(self) -> bool:
         """Gerçek sisteme dokunmaya çalışan çağrı mı (meta/ertelenen/yetkisiz hariç)?"""
@@ -295,8 +298,7 @@ class AgentExecutionResult:
 
     def failed_lines(self) -> List[str]:
         """Yapılamayan çağrılar: araç, argümanlar ve neden."""
-        return [f"{r.tool_name}({json.dumps(r.args, ensure_ascii=False, default=str)}): {r.error or r.status}"
-                for r in self.failed_calls]
+        return [f"{r.call_text()}: {r.error or r.status}" for r in self.failed_calls]
 
     def verified_outputs(self) -> List[str]:
         """
@@ -880,18 +882,6 @@ ZORUNLU YÜRÜTME KURALLARI:
             notes.append(f"Ajan ek araç buldu: {[t.name for t in new_tools]} ('{need}')")
             return meta("Yeni bağlanan araçlar: " + "; ".join(f"{t.name}: {t.description}" for t in new_tools))
 
-        def pending_deferred() -> List[str]:
-            """Ertelenip sonra hiç yeniden denenmemiş araçlar."""
-            attempted_later: Set[str] = set()
-            pending: List[str] = []
-            for r in reversed(records):
-                if r.status == "deferred":
-                    if r.tool_name not in attempted_later and r.tool_name not in pending:
-                        pending.append(r.tool_name)
-                elif r.is_real_call:
-                    attempted_later.add(r.tool_name)
-            return pending
-
         def turn_finishes(turn: List[ToolExecutionRecord]) -> bool:
             """
             Ek LLM turu gerekmeden iş bitti mi?
@@ -906,7 +896,7 @@ ZORUNLU YÜRÜTME KURALLARI:
             """
             if any(r.status in TERMINAL_SPECIAL_STATUSES for r in turn):
                 return True
-            if any(r.status in {"deferred", "error", "invalid_address", "denied"} for r in turn) or pending_deferred():
+            if any(r.status in {"deferred", "error", "invalid_address", "denied"} for r in turn) or open_deferred(records):
                 return False
             if any(r.status == "tool_failed" for r in turn):
                 return True
@@ -1028,12 +1018,12 @@ ZORUNLU YÜRÜTME KURALLARI:
 
                 if not ai_message.tool_calls:
                     # Bitirmeden önce bir kez hatırlat: ertelenip bir daha denenmemiş işlemler.
-                    pending = pending_deferred()
+                    pending = [r.call_text() for r in open_deferred(records)]
                     if pending and not nudged and step < self.max_iterations:
                         nudged = True
                         logger.info(f" [{self.title}] Ertelenen işlemler hatırlatılıyor: {pending}")
                         messages.append(HumanMessage(content=(
-                            f"Ertelenen ve henüz YAPILMAMIŞ işlemler var: {', '.join(pending)}. "
+                            f"Ertelenen ve henüz YAPILMAMIŞ işlemler var: {'; '.join(pending)}. "
                             "Gereken tüm bilgiler elindeyse ve koşul (varsa) sağlanıyorsa bu araçları "
                             "şimdi çağır. Koşul sağlanmıyorsa "
                             + (f"{CONDITION_TOOL_NAME} çağır." if condition else "nedenini yazarak bitir.")
@@ -1103,6 +1093,39 @@ def unresolved_calls(real: List[ToolExecutionRecord]) -> List[ToolExecutionRecor
         else:
             used.add(fix)
     return out
+
+
+def open_deferred(records: List[ToolExecutionRecord]) -> List[ToolExecutionRecord]:
+    """
+    Ertelenip sonra yinelenmemiş yazma çağrıları (çağrı başına, araç adına göre değil).
+    Ertelenen bir çağrı sonraki bir yanıtta şöyle çözülür:
+    - aynı argümanlarla yeniden istendiyse (sonucu o çağrının kendi kaydındadır);
+    - argümanı düzeltilerek istendiyse: aynı aracın, açık çağrılarla aynı olmayan yeni bir çağrısı
+      argümanları kendisine en çok benzeyen TEK bir açık çağrının yerine geçer. Kabul edilmemiş
+      (error, invalid_address) çağrı da açıktır: onun düzeltmesi başka bir ertelenenin yerine sayılmaz.
+    """
+    waiting = {"deferred", "error", "invalid_address"}
+    open_calls: Dict[Tuple[str, str], ToolExecutionRecord] = {}
+    seen: Set[Tuple[str, str]] = set()      # önceki yanıtlarda istenen çağrılar
+    done: Set[Tuple[str, str]] = set()
+
+    def likeness(old: ToolExecutionRecord, new: ToolExecutionRecord) -> Tuple[int, bool]:
+        same = sum(1 for k, v in new.args.items() if k in old.args and old.args[k] == v)
+        return same, old.status != "deferred"
+
+    for turn in sorted({r.turn for r in records}):
+        calls = {r.key: r for r in records if r.turn == turn and (r.is_real_call or r.status in waiting)}
+        for key in calls:
+            open_calls.pop(key, None)
+        # Kalanlar önceki yanıtlardan açık; yeni argümanlı her çağrı bunlardan birini çözer.
+        for key, r in calls.items():
+            same_tool = [k for k, o in open_calls.items() if o.tool_name == r.tool_name]
+            if key not in seen and same_tool:
+                open_calls.pop(max(same_tool, key=lambda k: likeness(open_calls[k], r)))
+        done.update(key for key, r in calls.items() if r.success)
+        seen.update(calls)
+        open_calls.update({key: r for key, r in calls.items() if r.status in waiting and key not in done})
+    return [r for r in open_calls.values() if r.status == "deferred"]
 
 
 def unfixed_addresses(records: List[ToolExecutionRecord]) -> List[Dict[str, Any]]:
