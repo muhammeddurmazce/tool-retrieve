@@ -23,7 +23,7 @@ from langchain_core.tools import tool
 import llm_trace
 from config import get_main_llm, get_router_llm
 from retriever import DomainToolRetriever
-from tools_pool import ALL_TOOLS, READ_ONLY_TOOLS
+from tools_pool import ALL_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -207,8 +207,6 @@ class Assistant:
                 new.append(AIMessage(clean_thinking(out.content)))
                 return
             results = []
-            # Okumayla aynı yanıtta istenen yazma bekletilir: model sonucu görmeden karar vermiş olabilir.
-            wait = any(c["name"] in READ_ONLY_TOOLS or c["name"] == "find_tools" for c in calls)
             for c in calls:
                 name, args = c["name"], c["args"] or {}
                 if name == "find_tools":
@@ -218,8 +216,6 @@ class Assistant:
                 elif name == "ask_user":
                     reply.questions.append(args)
                     text = "Soru not edildi. Bilgisi tam olan işleri bitir, soruyu son yanıtında yaz."
-                elif wait and name not in READ_ONLY_TOOLS:
-                    text = "Henüz yapılmadı: önce aynı yanıttaki okuma sonuçlarını gör, hâlâ gerekiyorsa yeniden çağır."
                 else:
                     call = await self._run_tool(name, args, bound, done)
                     reply.calls.append(call)

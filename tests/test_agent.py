@@ -69,11 +69,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.status for c in r.calls], ["ok"])
         self.assertEqual(len(r.questions), 1)
 
-    async def test_write_waits_for_read_in_the_same_reply(self):
-        a = self.build(ai(("get_leave_balance", {}), ("send_email", MAIL)), ai(text="koşul yok"),
+    async def test_independent_read_and_write_in_one_reply_both_run(self):
+        # Yazma bekletilirse model onu yeniden çağırmayabiliyor ve iş sessizce kayboluyordu.
+        a = self.build(ai(("get_leave_balance", {}), ("send_email", MAIL)), ai(text="ikisi de oldu"),
                        tools={"mail": ["send_email", "get_leave_balance"]})
-        r = await a.handle("m")
-        self.assertEqual([c.tool_name for c in r.calls], ["get_leave_balance"])
+        self.assertEqual([c.status for c in (await a.handle("m")).calls], ["ok", "ok"])
 
     async def test_same_write_runs_once_per_message(self):
         a = self.build(ai(("send_email", MAIL), ("send_email", MAIL)), ai(text="ok"), ai(("send_email", MAIL)), ai(text="ok"))
