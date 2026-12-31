@@ -187,7 +187,7 @@ function renderTrace(i, onlyNew) {
 
 function statusClass(r) {
   if (r.success) return "ok";
-  if (["NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT", "CONDITION_NOT_MET", "SKIPPED_BY_CONDITION", "PARTIAL_SUCCESS"].includes(r.error_code)) return "wait";
+  if (["NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT", "WAITING_FOR_RETRY", "CONDITION_NOT_MET", "SKIPPED_BY_CONDITION", "PARTIAL_SUCCESS"].includes(r.error_code)) return "wait";
   return "fail";
 }
 function renderDetails(i) {

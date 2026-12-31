@@ -9,11 +9,13 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_valid
 
 import llm_trace
 from config import get_router_llm
-from conversation import ConversationState, DoneAction, PendingAction, quote_found
+from conversation import RETRY, WAITING_FOR_RETRY, ConversationState, DoneAction, PendingAction, quote_found
 from retriever import DomainToolRetriever, ToolRetrievalResult
-from tools_pool import TOOL_DOMAINS
+from tools_pool import READ_ONLY_TOOLS, TOOL_DOMAINS
 from specialized_agent import (
+    DEFERRED_CODE,
     PARTIAL_CODE,
+    TRANSIENT_CODES,
     AgentExecutionResult,
     ApprovalCallback,
     SpecializedAgent,
@@ -1002,17 +1004,22 @@ Planlama Kuralları:
             return ""
         handled = {t.pending_ref for t in plan.tasks if t.pending_ref}
         dropped = [p for p in conversation.pending if p.ref in plan.cancelled_pending]
-        still = [p for p in conversation.pending if p.ref not in plan.cancelled_pending and p.ref not in handled]
+        turn = len(conversation.turns) + 1      # işlenmekte olan tur
+        still = [p for p in conversation.pending if p.ref not in plan.cancelled_pending and p.ref not in handled
+                 and not conversation.expires(p, turn)]
         lines: List[str] = []
         if dropped:
             lines.append("- <vazgecilenler> kullanıcının vazgeçtiği işlemlerdir; yapılmayacaklarını kısaca onayla, "
                          "onlar için soru sorma.\n<vazgecilenler>")
             lines += [f"- {p.instruction}" for p in dropped] + ["</vazgecilenler>"]
         if still:
-            lines.append("- <acik_bekleyenler> önceki turlardan kalan ve hâlâ bilgi bekleyen işlemlerdir. Yanıtın "
+            kind = "hâlâ açık olan" if any(p.status == RETRY for p in still) else "hâlâ bilgi bekleyen"
+            lines.append(f"- <acik_bekleyenler> önceki turlardan kalan ve {kind} işlemlerdir. Yanıtın "
                          "sonunda tek cümleyle hatırlat; yapılmış veya yapılamaz gibi anlatma.\n<acik_bekleyenler>")
             for p in still:
-                need = " / ".join(q for q in p.questions if q) or "bağlı olduğu işlem bekleniyor"
+                need = " / ".join(q for q in p.questions if q) or (
+                    "bilgi değil, kullanıcının onayı: geçici bir sorun yüzünden bitmedi, isterse yeniden denenecek"
+                    if p.status == RETRY else "bağlı olduğu işlem bekleniyor")
                 lines.append(f"- {p.instruction} | gereken: {need}")
             lines.append("</acik_bekleyenler>")
         if plan._unresolved:
@@ -1027,9 +1034,10 @@ Planlama Kuralları:
     ) -> Optional[AgentExecutionResult]:
         """Bağımlı olunan istekler başarıyla bitmediyse bu isteği çalıştırmadan sonuç döndürür."""
         # Kısmen yapılmış iş bağlı işlemi durdurmaz (yapılamayanlar da ona bildirilir); kalan kısım
-        # kullanıcıdan bilgi bekliyorsa bağlı işlem de bekler.
+        # kullanıcıdan bilgi bekliyorsa veya yeniden denenmek üzere açık kaldıysa bağlı işlem de bekler.
         blocked = [completed[d] for d in task.depends_on
-                   if not completed[d].success and not (completed[d].partial and not completed[d].missing_info)]
+                   if not completed[d].success
+                   and not (completed[d].partial and not completed[d].missing_info and not completed[d].retryable)]
         if not blocked:
             return None
         # En "açıklayıcı" nedeni seç: koşul > bilgi bekleniyor > hata.
@@ -1038,11 +1046,19 @@ Planlama Kuralları:
                 task, "SKIPPED_BY_CONDITION",
                 "Bağlı olduğu önceki işlemin koşulu sağlanmadığı için yapılmadı.",
             )
-        if any(b.error_code in {"NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT"} or b.partial for b in blocked):
+        if any(b.error_code in {"NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT"} or b.missing_info
+               for b in blocked):
             return self._failed_result(
                 task, "WAITING_FOR_DEPENDENCY_INPUT",
                 "Bağlı olduğu önceki işlem kullanıcıdan bilgi beklediği için henüz yapılmadı.",
             )
+        if any(b.retryable for b in blocked):
+            waiting = self._failed_result(
+                task, WAITING_FOR_RETRY,
+                "Bağlı olduğu önceki işlem geçici bir sorun yüzünden bitmediği için henüz yapılmadı.",
+            )
+            waiting.retryable = True
+            return waiting
         return self._failed_result(
             task, "DEPENDENCY_FAILED",
             f"Bu işlemin ihtiyaç duyduğu önceki işlem(ler) başarısız olduğu için çalıştırılmadı: "
@@ -1225,6 +1241,15 @@ Planlama Kuralları:
         logger.info(f"[Asistan | İkinci Şans] {task.task_id}: {note}")
         return target, tools, note, primary_tools_of(retrieval, {t.name for t in tools})
 
+    @staticmethod
+    def _can_retry_later(res: AgentExecutionResult) -> bool:
+        """
+        Cevaplanan bekleyen iş geçici bir nedenle mi bitmedi? Yapılmış bir yazma varsa yalnızca kısmi
+        sonuçta (yapılan kısım kayda geçer, sonraki denemede ajana bildirilir) açık bırakılır.
+        """
+        wrote = any(r.success and r.tool_name not in READ_ONLY_TOOLS for r in res.execution_records)
+        return (res.interrupted_by or res.error_code) in TRANSIENT_CODES and (res.partial or not wrote)
+
     async def _execute_plan(
         self, plan: AssistantPlan, user_query: str = "", context: str = "",
         conversation: Optional[ConversationState] = None,
@@ -1257,6 +1282,9 @@ Planlama Kuralları:
 
             results = await asyncio.gather(*[self._run_single(t, completed, user_query, context, conversation) for t in ready])
             for t, res in zip(ready, results):
+                if conversation is not None and self.pending_mode == "ledger" and t.pending_ref \
+                        and self._can_retry_later(res):
+                    res.retryable = True        # bağlı işin zaten konmuş işareti silinmesin
                 completed[t.task_id] = res
                 pending.pop(t.task_id, None)
 
@@ -1271,16 +1299,22 @@ Planlama Kuralları:
         "CONDITION_NOT_MET": "KOŞUL SAĞLANMADIĞI İÇİN YAPILMADI",
         "SKIPPED_BY_CONDITION": "ÖNCEKİ İŞLEMİN KOŞULU SAĞLANMADIĞI İÇİN YAPILMADI",
         "WAITING_FOR_DEPENDENCY_INPUT": "ÖNCEKİ İŞLEM KULLANICIDAN BİLGİ BEKLEDİĞİ İÇİN HENÜZ YAPILMADI",
+        WAITING_FOR_RETRY: "ÖNCEKİ İŞLEM GEÇİCİ BİR SORUN YÜZÜNDEN BİTMEDİĞİ İÇİN HENÜZ YAPILMADI",
         "NO_SUITABLE_TOOL": "UYGUN ARAÇ YOK, YAPILAMADI",
         PARTIAL_CODE: "KISMEN YAPILDI",
+        DEFERRED_CODE: "BAŞARISIZ (ertelenen işlem sonra yapılmadı)",
     }
     _NOT_AN_ERROR = {"NEEDS_USER_INPUT", "CONDITION_NOT_MET", "SKIPPED_BY_CONDITION", "WAITING_FOR_DEPENDENCY_INPUT",
-                     PARTIAL_CODE}
+                     WAITING_FOR_RETRY, PARTIAL_CODE}
+    _RETRY_LABEL = "GEÇİCİ BİR SORUN YÜZÜNDEN YAPILAMADI"
+    _RETRY_NOTE = "İşlem açık kaldı, verilen bilgiler saklandı; isterseniz yeniden denenir."
 
     @classmethod
     def status_label(cls, res: AgentExecutionResult) -> str:
         if res.success:
             return "YAPILDI"
+        if res.retryable and res.error_code in TRANSIENT_CODES:
+            return cls._RETRY_LABEL
         return cls._STATUS_LABELS.get(res.error_code or "", f"BAŞARISIZ ({res.error_code})")
 
     async def _synthesize_final_response(
@@ -1303,9 +1337,11 @@ Planlama Kuralları:
             lines += [f"   Yapılamayan: {line}" for line in res.failed_lines()]
             if res.partial and res.interrupted_by:
                 lines.append("   İşlem yarıda kesildi; araç çıktılarında görünmeyen kısım yapılmadı.")
+            if res.retryable and res.error_code != WAITING_FOR_RETRY:
+                lines.append(f"   Kullanıcıya söyle: {self._RETRY_NOTE}")
             if res.condition_not_met:
                 lines.append(f"   Koşulun sağlanmama nedeni: {res.condition_not_met}")
-            if res.deferred_tools and not res.success:
+            if res.deferred_tools and not res.success and not res.failed_calls:
                 lines.append(f"   Ertelenip yapılmayan işlemler: {res.deferred_tools}")
             if res.abstentions:
                 lines.append("   Uygun araç olmama nedeni: " + " | ".join(res.abstentions))
@@ -1381,7 +1417,8 @@ Kurallar:
             elif res.partial:
                 outs = [o.split(": ", 1)[-1] for o in res.verified_outputs()]
                 lines.append(f"- {res.task_instruction}: kısmen yapıldı. Yapılan: " + " | ".join(outs)
-                             + (". Yapılamayan: " + " | ".join(res.failed_lines()) if res.failed_calls else ""))
+                             + (". Yapılamayan: " + " | ".join(res.failed_lines()) if res.failed_calls else "")
+                             + (f". {cls._RETRY_NOTE}" if res.retryable else ""))
                 questions += [m["question"] for m in res.missing_info]
             elif res.error_code == "CONDITION_NOT_MET":
                 lines.append(f"- {res.task_instruction}: koşul sağlanmadığı için yapılmadı"
@@ -1389,6 +1426,8 @@ Kurallar:
             elif res.error_code == "NEEDS_USER_INPUT":
                 lines.append(f"- {res.task_instruction}: bilgi bekleniyor.")
                 questions += [m["question"] for m in res.missing_info]
+            elif res.retryable and res.error_code in TRANSIENT_CODES:
+                lines.append(f"- {res.task_instruction}: geçici bir sorun yüzünden yapılamadı. {cls._RETRY_NOTE}")
             elif res.error_code in cls._STATUS_LABELS:
                 lines.append(f"- {res.task_instruction}: {cls._STATUS_LABELS[res.error_code].lower()}.")
             else:

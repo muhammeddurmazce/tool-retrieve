@@ -18,7 +18,8 @@ o işle ilgili sözlerini (alıntılarını) taşır; planlayıcı yeni planda b
 Bekleyen işlemler (pending_mode="ledger") kodda kalıcıdır ve onların da kimliği vardır (B1, B2 ...):
 planlayıcı yalnızca "bu mesaj B1'i cevaplıyor" (pending_ref) veya "kullanıcı B1'den vazgeçti"
 (cancelled_pending) der. Ajanı, talimatı ve önceki alıntıları kod geri yükler; planda anılmayan
-bekleyen açık kalır, MAX_CONTEXT_TURNS tur boyunca hiç ele alınmazsa düşer.
+bekleyen açık kalır ve her turda hatırlatılır. MAX_CONTEXT_TURNS kez hatırlatılıp yine ele alınmazsa
+bir sonraki turun sonunda, hatırlatılmadan düşer (expires): hatırlatılan işlem cevaplanabilir kalır.
 """
 
 import logging
@@ -39,6 +40,9 @@ MAX_OUTPUT_CHARS = 240
 
 # Kullanıcıdan bilgi bekleyen veya o yüzden henüz çalışmamış işlemler.
 PENDING_CODES = {"NEEDS_USER_INPUT", "WAITING_FOR_DEPENDENCY_INPUT"}
+# Cevaplanmış ama geçici bir nedenle (ör. model zaman aşımı) bitmemiş işlem ve onu bekleyen işlem.
+RETRY = "RETRY"
+WAITING_FOR_RETRY = "WAITING_FOR_RETRY"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -92,7 +96,7 @@ class DoneAction:
 class PendingAction:
     instruction: str
     agent_id: str
-    status: str                      # NEEDS_USER_INPUT | WAITING_FOR_DEPENDENCY_INPUT
+    status: str                      # NEEDS_USER_INPUT | WAITING_FOR_DEPENDENCY_INPUT | RETRY | WAITING_FOR_RETRY
     condition: str = ""
     questions: List[str] = field(default_factory=list)
     missing: List[str] = field(default_factory=list)
@@ -159,7 +163,7 @@ class ConversationState:
                                        agent_id=res.agent_id,
                                        search_queries=list(task.search_queries) if task else []))
                 done_ref[res.task_id] = done[-1].ref
-            if res.error_code in PENDING_CODES or (res.partial and res.missing_info):
+            if res.error_code in PENDING_CODES or (res.partial and res.missing_info) or res.retryable:
                 deps = task.depends_on if task else []
                 if keep_pending:
                     # Saklanan alıntılar sonraki turda kullanıcının sözü sayılır; planlayıcının
@@ -168,7 +172,8 @@ class ConversationState:
                 pending.append(PendingAction(
                     instruction=res.task_instruction,
                     agent_id=res.agent_id,
-                    status="NEEDS_USER_INPUT" if res.partial else res.error_code or "",
+                    status="NEEDS_USER_INPUT" if res.missing_info else
+                           RETRY if res.retryable and res.error_code != WAITING_FOR_RETRY else res.error_code or "",
                     condition=res.condition,
                     questions=[m.get("question", "") for m in res.missing_info],
                     missing=[x for m in res.missing_info for x in m.get("missing", [])],
@@ -192,8 +197,9 @@ class ConversationState:
         """
         Kalıcı kaydı bu turun sonucuna göre günceller:
         - vazgeçilen veya bu tur çalışıp sonuçlanan (yapıldı, yapılamadı, koşulu sağlanmadı) kapanır;
-        - yine bilgi bekleyen aynı kimlikle güncellenir;
-        - planda anılmayan açık kalır, MAX_CONTEXT_TURNS tur ele alınmadıysa düşer;
+        - yine bilgi bekleyen veya geçici bir nedenle bitmeyen (retryable) aynı kimlikle güncellenir;
+        - planda anılmayan açık kalır, süresi dolduysa (expires) düşer. Plan yapılamadıysa hiçbiri
+          düşmez: kullanıcı tam o mesajda cevaplamış olabilir;
         - yeni bekleyen yeni kimlik alır.
         """
         now = len(self.turns)
@@ -232,11 +238,16 @@ class ConversationState:
                 kept.append(updated[old.ref])
             elif old.ref in closed:
                 continue
-            elif now - old.last_turn >= MAX_CONTEXT_TURNS:
-                logger.info(f"[Sohbet] {old.ref} {MAX_CONTEXT_TURNS} tur ele alınmadı, düştü: {old.instruction}")
+            elif run.plan and self.expires(old, now):
+                logger.info(f"[Sohbet] {old.ref} hatırlatmalara rağmen ele alınmadı, düştü: {old.instruction}")
             else:
                 kept.append(old)
         self.open_pending = kept + added
+
+    @staticmethod
+    def expires(p: PendingAction, turn: int) -> bool:
+        """Ele alınmayan bekleyen bu turun sonunda düşer mi? Düşecekse bu turda hatırlatılmaz."""
+        return turn - p.last_turn > MAX_CONTEXT_TURNS
 
     def expand_refs(self, refs: List[str]) -> Set[str]:
         """Verilen bekleyenler ve (dolaylı olarak) onları bekleyen diğer bekleyenler."""
@@ -286,6 +297,9 @@ class ConversationState:
                     line += f" | kullanıcıya sorulan: {' / '.join(p.questions) or '-'}"
                     if p.missing:
                         line += f" | eksik: {', '.join(p.missing)}"
+                elif p.status == RETRY:
+                    line += (" | bilgileri tamam, geçici bir sorun yüzünden bitmedi; kullanıcı yeniden denenmesini "
+                             "isterse kimliğini `pending_ref`'e yaz")
                 else:
                     line += f" | şu işlemin tamamlanmasını bekliyor: {' / '.join(p.waits_for) or '-'}"
                 parts.append(line)
