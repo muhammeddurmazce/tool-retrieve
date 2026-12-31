@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 8          # bir mesajda en fazla model yanıtı
 MAX_HISTORY = 5         # modele verilen önceki tur sayısı
+MAX_TOOLS = 40          # aramanın bağlayabileceği araç; ifade başına 4 araç gelir, sınır çok istekli mesajı kesmemeli
 SEARCH_TIMEOUT, AGENT_TIMEOUT = 60.0, 90.0
 INTERRUPTED = "İşlem yarıda kesildi. Yukarıdaki araç sonuçları geçerli; kalan işler yapılmadı."
 
@@ -135,7 +136,7 @@ def call_key(name: str, args: Dict[str, Any]) -> str:
 
 class Assistant:
     def __init__(self, retriever: Any = None, llm: Any = None, search_llm: Any = None):
-        self.retriever = retriever or DomainToolRetriever()
+        self.retriever = retriever or DomainToolRetriever(max_selected_tools=MAX_TOOLS)
         self.llm = llm or get_main_llm()
         self.search_llm = search_llm or get_router_llm()
 

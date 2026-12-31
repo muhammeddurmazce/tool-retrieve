@@ -15,7 +15,8 @@ except ImportError:
 
 from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
 
-from agent import MAX_HISTORY, Assistant, Conversation  # noqa: E402
+from agent import MAX_HISTORY, MAX_TOOLS, Assistant, Conversation  # noqa: E402
+from retriever import DEFAULT_AGENT_TOP_K  # noqa: E402
 from tools_pool import ALL_TOOLS  # noqa: E402
 
 MAIL = {"recipient": "a@sirket.com", "subject": "s", "body": "b"}
@@ -61,6 +62,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_found_tools_are_bound(self):
         await self.build(ai(text="tamam")).handle("m")
         self.assertEqual(self.llm.bound, [["send_email", "find_tools", "ask_user"]])
+
+    def test_tool_limit_fits_a_message_with_many_requests(self):
+        # Sınır 10 iken altı istekli mesajda gereken araç dışarıda kalıyordu.
+        self.assertGreaterEqual(MAX_TOOLS, 10 * DEFAULT_AGENT_TOP_K)
 
     async def test_write_and_question_in_one_reply(self):
         a = self.build(ai(("ask_user", {"tool_name": "send_email", "missing": ["adres"], "question": "?"}), ("send_email", MAIL)),
