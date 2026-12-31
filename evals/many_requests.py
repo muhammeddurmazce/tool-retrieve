@@ -1,8 +1,7 @@
 """
 Beş-altı istekli mesajlar: her istek tam bir kez yapılmalı, fazladan yazma olmamalı, eksik bilgi sorulmalı.
 
-    python evals/many_requests.py              # yeni asistan, 2 tekrar
-    python evals/many_requests.py --eski       # eski mimari
+    python evals/many_requests.py --mimari ajanli      # bkz. run.py; 2 tekrar
 """
 import asyncio
 import json
@@ -78,12 +77,9 @@ def check(run, must, ask):
     return problems
 
 
-async def main(use_old: bool) -> int:
-    if use_old:
-        assistant = adapter.old.AssistantOrchestrator(**adapter.old.PROFILES["kismi"])
-    else:
-        assistant = adapter.NewAssistant()
-    adapter.measure(type(assistant))
+async def main(cls) -> int:
+    adapter.measure(cls)
+    assistant = adapter.create(cls)
     failed = 0
     for _ in range(REPEAT):
         for name, message, must, ask, broken in MESSAGES:
@@ -96,5 +92,5 @@ async def main(use_old: bool) -> int:
 
 
 if __name__ == "__main__":
-    use_old = "--eski" in sys.argv
-    sys.exit(run_log.run_saved(__file__, lambda: main(use_old)))
+    architecture = adapter.pick(sys.argv[1:])[0]
+    sys.exit(run_log.run_saved(__file__, lambda: main(architecture)))

@@ -1,10 +1,15 @@
 """
-eski/evals'teki uçtan uca senaryoları yeni asistanla (veya --eski ile eski mimariyle) koşar.
+eski/evals'teki uçtan uca senaryoları seçilen mimariyle koşar.
+
+    --mimari tek        agent.py: tek döngü (varsayılan)
+    --mimari tek-uzun   agent.py + bağlanan alanların uzun kılavuzları (prompts/)
+    --mimari ajanli     team.py: asistan + alan ajanları, her ajan kendi kılavuzuyla
+    --mimari eski       eski/: baştan plan yapan çok ajanlı yapı
 
     python evals/run.py partial  --only d,h --repeat 3
     python evals/run.py multi    --only i
     python evals/run.py scenario 5
-    python evals/run.py partial --eski
+    python evals/run.py partial --mimari ajanli
 
 Senaryolar ve ölçütler aynıdır. Yeni asistanda karşılığı olmayan iç durum denetimleri (bekleyen iş kaydı,
 CONDITION_NOT_MET kodu) atlanır; onların sonucu olan davranış (yanlış yazma, eksik yazma) denetlenmeye devam eder.
@@ -22,6 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "eski"), str(ROOT / "eski" / "evals")]
 
 import agent                                   # noqa: E402  (ortak modüller kökten yüklensin)
+import team                                    # noqa: E402
 import llm_trace                               # noqa: E402
 import run_log                                 # noqa: E402
 import assistant as old                        # noqa: E402  (eski/assistant.py)
@@ -34,11 +40,12 @@ COST = {"calls": 0, "in": 0, "out": 0}
 
 class NewAssistant:
     """agent.Assistant'ı eval'lerin beklediği AssistantOrchestrator arayüzüyle sunar."""
+    build = staticmethod(agent.Assistant)
     user_context = "mixed"
     reroute_margin = no_tool_recovery = domain_fallback = None
 
     def __init__(self, **_):
-        self.assistant = agent.Assistant()
+        self.assistant = self.build()
         self.synthesizer_llm = self.assistant.search_llm       # yanıt denetçisi
 
     @staticmethod
@@ -75,6 +82,33 @@ class NewAssistant:
                 "ask_user_for_missing_info", "needs_info", q, str(q.get("question")))], missing_info=[q])
 
 
+class LongPromptAssistant(NewAssistant):
+    build = staticmethod(lambda: agent.Assistant(domain_prompts=team.load_domain_prompts()))
+
+
+class TeamAssistant(NewAssistant):
+    build = staticmethod(team.TeamAssistant)
+
+
+ARCHITECTURES = {"tek": NewAssistant, "tek-uzun": LongPromptAssistant, "ajanli": TeamAssistant,
+                 "eski": old.AssistantOrchestrator}
+
+
+def pick(args):
+    """(mimari sınıfı, kalan argümanlar)"""
+    args = list(args)
+    name = "tek"
+    if "--mimari" in args:
+        i = args.index("--mimari")
+        name = args[i + 1]
+        del args[i:i + 2]
+    return ARCHITECTURES[name], args
+
+
+def create(cls):
+    return cls(**old.PROFILES["kismi"]) if cls is ARCHITECTURES["eski"] else cls()
+
+
 def measure(cls) -> None:
     """Mesaj başına maliyeti kaydeder; yanıt denetçisinin çağrıları sayılmaz."""
     llm_call, handle = llm_trace.call, cls.handle_message_detailed
@@ -104,15 +138,13 @@ def measure(cls) -> None:
 
 
 def main() -> int:
-    args = sys.argv[1:]
-    use_old = "--eski" in args
-    args = [a for a in args if a != "--eski"]
+    cls, args = pick(sys.argv[1:])
+    use_old = cls is ARCHITECTURES["eski"]
     if not args or args[0] not in {"partial", "multi", "scenario"}:
         print(__doc__)
         return 2
-    if not use_old:
-        old.AssistantOrchestrator = NewAssistant
-    measure(old.AssistantOrchestrator)
+    old.AssistantOrchestrator = cls
+    measure(cls)
     kind, rest = args[0], args[1:]
     if kind == "partial":
         import eval_partial as ev

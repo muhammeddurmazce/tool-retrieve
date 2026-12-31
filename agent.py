@@ -14,7 +14,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -23,7 +23,7 @@ from langchain_core.tools import tool
 import llm_trace
 from config import get_main_llm, get_router_llm
 from retriever import DomainToolRetriever
-from tools_pool import ALL_TOOLS
+from tools_pool import ALL_TOOLS, TOOL_DOMAINS
 
 logger = logging.getLogger(__name__)
 
@@ -132,10 +132,67 @@ def call_key(name: str, args: Dict[str, Any]) -> str:
     return name + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
 
 
+# ---------------------------------------------------------------- döngü
+
+async def run_tool(name: str, args: Dict[str, Any], bound: Dict[str, None], done: Set[str]) -> ToolCall:
+    if name not in bound:
+        return ToolCall(name, "rejected", args, f"'{name}' bağlı değil.")
+    if call_key(name, args) in done:
+        return ToolCall(name, "duplicate", args, "Bu işlem bu mesajda zaten yapıldı.")
+    bad = invalid_email(args)
+    if bad:
+        return ToolCall(name, "invalid_address", args, f"Yapılmadı: {bad[0]} geçerli bir e-posta adresi değil "
+                                                       f"({bad[1]!r}). Adres bilinmiyorsa ask_user ile sor.")
+    try:
+        result = await ALL_TOOLS[name].ainvoke(args)
+    except Exception as exc:
+        return ToolCall(name, "tool_failed", args, f"Yapılamadı: {exc}")
+    # Gerçek sistemler iş hatasını {"status": "rejected", "message": ...} olarak döndürebilir.
+    if isinstance(result, dict) and str(result.get("status", "ok")).lower() not in {"ok", "success", "done"}:
+        return ToolCall(name, "error", args, json.dumps(result, ensure_ascii=False))
+    done.add(call_key(name, args))
+    return ToolCall(name, "ok", args, result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str))
+
+
+async def run_loop(step: str, llm: Any, system: Callable[[Iterable[str]], str], history: List[BaseMessage],
+                   new: List[BaseMessage], bound: Dict[str, None], done: Set[str], reply: Reply,
+                   find: Callable[[List[str]], Awaitable[List[str]]]) -> None:
+    """Model araç çağırmayan bir yanıt verene kadar sürer; mesajları new'e, çağrı ve soruları reply'a ekler."""
+    for _ in range(MAX_ROUNDS):
+        reply.bound_tools = list(dict.fromkeys([*reply.bound_tools, *bound]))
+        tools = [*(ALL_TOOLS[n] for n in bound), find_tools, ask_user]
+        out = await llm_trace.call(step, llm.bind_tools(tools), [SystemMessage(system(bound)), *history, *new], AGENT_TIMEOUT)
+        calls = out.tool_calls or []
+        if not calls:
+            new.append(AIMessage(clean_thinking(out.content)))
+            return
+        results = []
+        for c in calls:
+            name, args = c["name"], c["args"] or {}
+            if name == "find_tools":
+                found = await find([str(args.get("need", ""))])
+                bound.update(dict.fromkeys(found))
+                text = "Bağlandı: " + ", ".join(found) if found else "Uygun araç bulunamadı."
+            elif name == "ask_user":
+                reply.questions.append(args)
+                text = "Soru not edildi. Bilgisi tam olan işleri bitir, soruyu son yanıtında yaz."
+            else:
+                call = await run_tool(name, args, bound, done)
+                reply.calls.append(call)
+                text = call.output
+            logger.info(f"[{step}] {name}({args}) -> {text}")
+            results.append(ToolMessage(text, tool_call_id=c["id"]))
+        new += [AIMessage(clean_thinking(out.content), tool_calls=calls), *results]
+    new.append(AIMessage("İşlemlerin tamamını bitiremedim."))
+
+
 # ---------------------------------------------------------------- asistan
 
 class Assistant:
-    def __init__(self, retriever: Any = None, llm: Any = None, search_llm: Any = None):
+    def __init__(self, retriever: Any = None, llm: Any = None, search_llm: Any = None,
+                 domain_prompts: Optional[Dict[str, str]] = None):
+        # domain_prompts: aracı bağlanan alanın kılavuzu sistem promptuna eklenir.
+        self.domain_prompts = domain_prompts or {}
         self.retriever = retriever or DomainToolRetriever(max_selected_tools=MAX_TOOLS)
         self.llm = llm or get_main_llm()
         self.search_llm = search_llm or get_router_llm()
@@ -154,25 +211,6 @@ class Assistant:
 
     async def _find(self, queries: List[str]) -> List[str]:
         return (await self.retriever.retrieve(queries[0], queries)).tool_names if queries else []
-
-    async def _run_tool(self, name: str, args: Dict[str, Any], bound: Dict[str, None], done: Set[str]) -> ToolCall:
-        if name not in bound:
-            return ToolCall(name, "rejected", args, f"'{name}' bağlı değil.")
-        if call_key(name, args) in done:
-            return ToolCall(name, "duplicate", args, "Bu işlem bu mesajda zaten yapıldı.")
-        bad = invalid_email(args)
-        if bad:
-            return ToolCall(name, "invalid_address", args, f"Yapılmadı: {bad[0]} geçerli bir e-posta adresi değil "
-                                                           f"({bad[1]!r}). Adres bilinmiyorsa ask_user ile sor.")
-        try:
-            result = await ALL_TOOLS[name].ainvoke(args)
-        except Exception as exc:
-            return ToolCall(name, "tool_failed", args, f"Yapılamadı: {exc}")
-        # Gerçek sistemler iş hatasını {"status": "rejected", "message": ...} olarak döndürebilir.
-        if isinstance(result, dict) and str(result.get("status", "ok")).lower() not in {"ok", "success", "done"}:
-            return ToolCall(name, "error", args, json.dumps(result, ensure_ascii=False))
-        done.add(call_key(name, args))
-        return ToolCall(name, "ok", args, result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str))
 
     async def handle(self, message: str, conversation: Optional[Conversation] = None) -> Reply:
         conversation = conversation or Conversation()
@@ -196,32 +234,10 @@ class Assistant:
         # Geçmişte çağrılan araçlar da bağlanır: devam eden iş aynı araca ihtiyaç duyar.
         used = [c["name"] for t in turns for m in t if isinstance(m, AIMessage) for c in m.tool_calls]
         bound = dict.fromkeys([*await self._find(reply.queries), *(n for n in used if n in ALL_TOOLS)])
-        history = [m for t in turns for m in t]
-        done: Set[str] = set()
-        for _ in range(MAX_ROUNDS):
-            reply.bound_tools = list(bound)
-            llm = self.llm.bind_tools([*(ALL_TOOLS[n] for n in bound), find_tools, ask_user])
-            out = await llm_trace.call("asistan", llm, [
-                SystemMessage(SYSTEM_PROMPT.format(now=now_text())), *history, *new], AGENT_TIMEOUT)
-            calls = out.tool_calls or []
-            if not calls:
-                new.append(AIMessage(clean_thinking(out.content)))
-                return
-            results = []
-            for c in calls:
-                name, args = c["name"], c["args"] or {}
-                if name == "find_tools":
-                    found = await self._find([str(args.get("need", ""))])
-                    bound.update(dict.fromkeys(found))
-                    text = "Bağlandı: " + ", ".join(found) if found else "Uygun araç bulunamadı."
-                elif name == "ask_user":
-                    reply.questions.append(args)
-                    text = "Soru not edildi. Bilgisi tam olan işleri bitir, soruyu son yanıtında yaz."
-                else:
-                    call = await self._run_tool(name, args, bound, done)
-                    reply.calls.append(call)
-                    text = call.output
-                logger.info(f"[Araç] {name}({args}) -> {text}")
-                results.append(ToolMessage(text, tool_call_id=c["id"]))
-            new += [AIMessage(clean_thinking(out.content), tool_calls=calls), *results]
-        new.append(AIMessage("İşlemlerin tamamını bitiremedim."))
+        await run_loop("asistan", self.llm, self._system, [m for t in turns for m in t], new, bound, set(), reply, self._find)
+
+    def _system(self, bound: Iterable[str]) -> str:
+        text = SYSTEM_PROMPT.format(now=now_text())
+        domains = dict.fromkeys(TOOL_DOMAINS[n] for n in bound)
+        guides = [self.domain_prompts[d] for d in domains if d in self.domain_prompts]
+        return "\n\n".join([text, *guides])
