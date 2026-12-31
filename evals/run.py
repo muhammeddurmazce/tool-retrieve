@@ -51,7 +51,9 @@ class NewAssistant:
         if reply.error:
             raise RuntimeError(reply.error)
         plan = SimpleNamespace(needs_agents=bool(reply.queries), tasks=[])
-        return old.AssistantRun(reply.text, plan, list(self._results(query, reply)))
+        run = old.AssistantRun(reply.text, plan, list(self._results(query, reply)))
+        run.bound_tools = reply.bound_tools     # sonuçlar yalnızca kullanılan alanların araçlarını taşır
+        return run
 
     @staticmethod
     def _results(query, reply):
@@ -91,7 +93,7 @@ def measure(cls) -> None:
         t0 = time.perf_counter()
         run = await handle(self, query, *args, **kw)
         row = {**COST, "seconds": round(time.perf_counter() - t0, 1),
-               "tools": len({n for r in run.results for n in r.bound_tools}), "query": query}
+               "tools": len(getattr(run, "bound_tools", None) or {n for r in run.results for n in r.bound_tools}), "query": query}
         folder = Path(run_log.ROOT / os.getenv("EVAL_RUNS_DIR", run_log.DEFAULT_DIR))
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "cost.jsonl", "a", encoding="utf-8") as f:
