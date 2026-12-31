@@ -123,7 +123,7 @@ def no_suitable_tool(reason: str) -> str:
 
 @tool
 def ask_user_for_missing_info(missing: List[str], question: str) -> str:
-    """İşi yapan araç bağlı ama çağırmak için gereken OLGUSAL bir değer (tarih, saat, alıcı, e-posta adresi veya kimliği, plaka, tutar, IBAN, oda adı, konum, kullanıcı adı, kayıt numarası vb.) görevde, kullanıcının mesajında veya önceki adımların verisinde yoksa bunu çağır. 'missing' eksik değerlerin kısa adlarıdır (ör. ["tarih", "oda adı"]); 'question' Asistan'ın kullanıcıya soracağı tek, kısa ve net Türkçe sorudur. Değeri tahmin edip aracı çağırmak yerine bunu kullan. Serbest metinler (e-posta gövdesi, ofis dışı mesajı, açıklama, gerekçe) için ÇAĞIRMA; onları kendin yaz. 'yarın', 'salı', 'bu ay' gibi çözebildiğin göreli tarihler ve yalnızca yılı söylenmemiş tarihler (ör. '7 Mart') için de çağırma."""
+    """İşi yapan araç bağlı ama çağırmak için gereken OLGUSAL bir değer (tarih, saat, alıcı, e-posta adresi veya kimliği, plaka, tutar, IBAN, oda adı, konum, kullanıcı adı, kayıt numarası vb.) görevde, kullanıcının mesajında veya önceki adımların verisinde yoksa bunu çağır. 'missing' eksik değerlerin kısa adlarıdır (ör. ["tarih", "oda adı"]); 'question' Asistan'ın kullanıcıya soracağı tek, kısa ve net Türkçe sorudur. Değeri tahmin edip aracı çağırmak yerine bunu kullan. Serbest metinler (e-posta gövdesi, ofis dışı mesajı, açıklama, gerekçe) için ÇAĞIRMA; onları kendin yaz. 'yarın', 'salı', 'bu ay' gibi çözebildiğin göreli tarihler ve yalnızca yılı söylenmemiş tarihler (ör. '7 Mart') için de çağırma. Birden fazla kayıt veya gönderim istendiyse yalnızca bilgisi eksik olan için sor ve ardından, AYNI yanıtta, bilgisi tam olanların araçlarını da çağır; yalnızca soru sorarsan onlar yapılmamış kalır."""
     raise RuntimeError("Bu araç SpecializedAgent tarafından yönetilir.")
 
 
@@ -466,6 +466,10 @@ class SpecializedAgent:
         - Aynı turda okuma + yazma varsa: okumalar çalışır, yazmalar ERTELENİR.
           Böylece "bakiye yeterliyse izin gir" gibi şartlı işlerde model
           bakiyeyi görmeden izin oluşturamaz (prompt kuralı yerine kod kuralı).
+        - Kullanıcıya soru (ask_user_for_missing_info) okuma değildir: yazmanın beklediği bir sonuç
+          getirmez. Bilgisi tam olan kayıt yapılır, eksik olan sorulur; iş kısmen yapılmış olur ve
+          açık kalır. Kısmi sonuç kapalıyken (done_writes=None) bu durum gösterilemediği, soru
+          kaybolacağı için yazma yine ertelenir.
         - Yalnızca okuma varsa paralel, yalnızca yazma varsa sıralı çalışır.
         Her tool_call için mutlaka bir ToolMessage döner (API bunu şart koşar).
         done_writes verilirse: bu işte yapılmış yazmalar; aynısı tekrar istenirse çalıştırılmaz.
@@ -479,6 +483,10 @@ class SpecializedAgent:
 
         reads = [c for c in tool_calls if is_read(c)]
         writes = [c for c in tool_calls if not is_read(c)]
+        asks = [c for c in reads if c.get("name") == NEEDS_INFO_TOOL_NAME]
+        awaited = [c for c in reads if done_writes is None or c not in asks]    # yazmanın beklediği sonuçlar
+        # Soru işi bitirir: geçersiz adresi düzeltecek bir tur gelmez, adres doğrudan sorulur.
+        return_bad_address = return_bad_address and not asks
 
         async def run(call: dict):
             if call.get("name") in SPECIAL_TOOL_NAMES:
@@ -498,7 +506,7 @@ class SpecializedAgent:
             for c, out in zip(plain_reads, outs):
                 results_by_id[id(c)] = out
 
-        if reads and writes:
+        if awaited and writes:
             for c in writes:
                 args_text = json.dumps(c.get("args", {}) or {}, ensure_ascii=False)
                 text = (
@@ -587,12 +595,12 @@ ZORUNLU YÜRÜTME KURALLARI:
 5. Araç çıktısında bulunmayan bir sonucu, detayı, prosedürü veya sistem davranışını uydurma.
 {condition_rule}
 7. Önceki adımların verisine bağlı görevlerde yalnızca o veride açıkça bulunan değerleri
-   kullan. Eksik değeri tahmin etme; eksikse işlemi yapma ve {NEEDS_INFO_TOOL_NAME} çağır.
+   kullan. Eksik değeri tahmin etme; eksikse o kaydı yapma ve {NEEDS_INFO_TOOL_NAME} çağır.
 8. İki tür parametreyi ayır:
    - OLGUSAL değerler (tarih, saat, alıcı, e-posta adresi, plaka, kat, tutar, IBAN,
      kayıt/talep numarası, oda adı, konum, kullanıcı adı): asla tahmin etme ve uydurma.
      Kullanıcının sözlerinde (veya orijinal mesajında), önceki adımların verisinde veya senin
-     çağırdığın bir okuma aracının çıktısında yoksa işlemi yapma; {NEEDS_INFO_TOOL_NAME}(missing,
+     çağırdığın bir okuma aracının çıktısında yoksa o kaydı yapma; {NEEDS_INFO_TOOL_NAME}(missing,
      question) çağır. "salı", "pazartesi" gibi gün adlarını en yakın gelecek gün olarak çöz;
      bunlar için soru sorma.
    - YILI SÖYLENMEMİŞ TARİH (gün ve ay var, ör. "7 Mart") eksik bilgi DEĞİLDİR, yazma
@@ -616,7 +624,9 @@ ZORUNLU YÜRÜTME KURALLARI:
     istiyorsa (ör. birkaç gün, birkaç alıcı) ve bunlar birbirinin sonucunu beklemiyorsa
     hepsini AYNI yanıtta ayrı araç çağrıları olarak yap: başarılı bir yazma işleminden veya
     çalışmayan bir araçtan sonra sana yeni bir yanıt hakkı verilmez, sonraya bıraktığın
-    işlemler yapılmamış kalır.
+    işlemler yapılmamış kalır. Bir kaydın bilgisi eksikse (kural 8) diğerlerini bekletme:
+    önce eksik olanı {NEEDS_INFO_TOOL_NAME} ile sor, ardından AYNI yanıtta bilgisi tam olanları
+    çağır. Sorduğun kayıt için işi yapan aracı çağırma; sormadığın eksik kayıt kaybolur.
 11. Yalnızca GÖREV'deki işlemi yap. Kullanıcının mesajındaki diğer işler başka adımlara
     verildi; onları yapma ve onlar için araç arama.{meta_rule}
 """.strip()

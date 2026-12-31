@@ -138,7 +138,7 @@ class DeferredOutcomeTests(unittest.TestCase):
     def test_condition_and_question_outcomes_are_unchanged(self):
         res = run(_LLM([BALANCE, day(D1)], [("condition_not_met", {"reason": "bakiye az"})]), condition="bakiye 20+")
         self.assertEqual((res.error_code, res.failed_calls), ("CONDITION_NOT_MET", []))
-        res = run(_LLM([day(D1), ("ask_user_for_missing_info", {"missing": ["gün"], "question": "Diğer gün?"})]))
+        res = run(_LLM([BALANCE, day(D1), ("ask_user_for_missing_info", {"missing": ["gün"], "question": "Gün?"})]))
         self.assertEqual((res.partial, res.error_code, res.failed_calls), (False, "NEEDS_USER_INPUT", []))
 
 
