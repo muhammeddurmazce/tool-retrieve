@@ -1,32 +1,47 @@
 # tool-retrieve
 
-Kurumsal asistan: 102 araçtan yalnızca mesajın gerektirdiklerini retrieval ile bulup bağlar ve birden çok istek
-içeren mesajı tek döngüde yapar. Araçlar sahtedir (sabit veri döndürür).
+Çok ajanlı kurumsal asistan: bir mesajdaki birden çok isteği ilgili alan ajanlarına verir. Her ajan, 102 araçtan yalnızca
+işinin gerektirdiklerini retrieval ile bulup bağlar; böylece context şişmez. Araçlar sahtedir (sabit veri döndürür).
 
-## Akış (`agent.py`)
+## Akış (`team.py`)
 
-1. **Arama ifadeleri** (1 LLM çağrısı): mesajın gerektirdiği her işlem ve getirilmesi gereken her bilgi için kısa bir
-   ifade yazılır. İfadeler yalnızca araç bulmak içindir; işi bölmez, sıralamaz, bağımlılık kurmaz.
-2. **Araç araması** (`retriever.py`): her ifade için en iyi 4 araç bağlanır. Geçmişte çağrılan araçlar da bağlı kalır.
-3. **Tek döngü**: model bütün mesajı, geçmişi ve araç sonuçlarını görür. Bağlı araç yetmezse `find_tools` ile arar,
-   olgusal bilgi eksikse `ask_user` ile sorar. Araç çağırmayan yanıt döngüyü bitirir ve kullanıcıya gider.
+1. **Asistan** bütün mesajı ve geçmişi görür, alan kılavuzlarını görmez. Baştan plan yapmaz: her turda o an yapılabilecek
+   işleri ajanlara verir (`delegate`). İş kullanıcının sözleriyle yazılır, yanında araç arama ifadeleri gider.
+2. **Araç araması** (`retriever.py`): her ifade için ajanın kendi alanındaki en iyi 4 araç bağlanır.
+3. **Alan ajanı** kendi uzun kılavuzuyla (`prompts/<alan>.md`) ve bağlanan araçlarla çalışır. Araç yetmezse `find_tools`
+   ile arar, olgusal bilgi eksikse `ask_user` ile sorar. Farklı ajanlar aynı anda çalışır.
+4. **Rapor** koddan yazılır: çağrılar, ham çıktıları, sorular ve ajanın notu.
+5. **Asistan** raporları görür, kalan işe karar verir; iş kalmayınca kullanıcıya yanıtı yazar.
 
-Sohbetin durumu mesaj geçmişidir; bekleyen iş, yapılmış iş veya bağımlılık için ayrı kayıt yoktur.
+Başka bir ajanın sonucunu bekleyen iş (`waits_for`) o rapor gelmeden başlamaz. Sohbetin durumu mesaj geçmişidir; bekleyen
+veya yapılmış iş için ayrı kayıt yoktur.
 
-Kodda duran kurallar yalnızca şunlardır: bağlı olmayan araç çalışmaz; aynı çağrı bir mesajda iki kez çalışmaz; adres
-alanında adres yoksa çağrı modele geri döner; yarıda kesilen turda yapılmış işlemler geçmişte kalır.
+Kodda duran kurallar: bağlı olmayan araç çalışmaz; başarılı bir çağrı aynı mesajda ikinci kez çalışmaz; adres alanında
+adres yoksa çağrı modele geri döner.
+
+Döngüler hata anında da biter: iki döngü de en çok 8 tur sürer, yanıt vermeyen araç 60 saniyede kesilir, boş ya da
+okunamayan model yanıtı yeniden istenir. Son yanıt yazılamadan kesilirse kullanıcıya ne yapıldığı çağrı kayıtlarından yazılır.
+
+## Sınırlar
+
+- Gizlilik ve tutar sınırı gibi kesin kurallar yalnızca kılavuzda yazıyor; model bunlara her zaman uymuyor. Gerçek
+  araçlarda bunları aracın kendisi ya da bir onay adımı denetlemeli.
+- Ham araç çıktıları sonraki ajanlara ve 5 tur boyunca geçmişe taşınır; uzun çıktılı araçlarda context'i büyütür.
+- `prompts/` içindeki kılavuzlar temsilidir. Web arayüzü yalnızca eski mimaride var (`eski/`).
 
 ## Dosyalar
 
 | Dosya | İçerik |
 | --- | --- |
-| `agent.py` | Asistan |
-| `retriever.py`, `tools_pool.py` | Araç araması ve 102 sahte araç (eskiyle aynı) |
+| `team.py` | Asistan ve alan ajanları |
+| `agent.py` | Ajanın araç döngüsü; ayrıca karşılaştırma için ajansız tek döngülü asistan |
+| `prompts/` | Alan kılavuzları |
+| `retriever.py`, `tools_pool.py` | Araç araması ve 102 sahte araç |
 | `main.py` | Konsol sohbeti |
-| `evals/run.py` | Eski uçtan uca senaryolar, iki mimaride de koşar; mesaj başına maliyeti yazar |
-| `evals/many_requests.py` | Beş-altı istekli mesajlar |
+| `evals/run.py` | Kısmi başarı, çok turlu ve uçtan uca senaryolar; mesaj başına maliyeti yazar |
+| `evals/many_requests.py`, `evals/domain_rules.py` | Beş-altı istekli mesajlar; alan kılavuzlarına uyma |
 | `llm_trace.py`, `run_log.py` | LLM çağrılarının ve eval koşularının kaydı |
-| `eski/` | Önceki çok ajanlı mimarinin tamamı (planlayıcı, alan ajanları, sentez, web arayüzü, testler) |
+| `eski/` | Baştan plan yapan önceki mimari. `evals/run.py` senaryoları buradan alır |
 
 ## Kurulum ve çalıştırma
 
@@ -35,13 +50,16 @@ python -m venv venv
 pip install -r requirements.txt
 cp config.example.py config.py                      # sunucu adresi, model adları
 
-python main.py                                      # LOG_LEVEL=INFO aramayı ve araç çağrılarını gösterir
+python main.py                                      # LOG_LEVEL=INFO verilen işleri, aramayı ve araç çağrılarını gösterir
 python -m unittest discover -s tests                # model gerekmez
 
 python evals/run.py partial --only d,h --repeat 3   # kısmi başarı
 python evals/run.py multi                           # çok turlu
 python evals/run.py scenario                        # uçtan uca
-python evals/many_requests.py                       # her birine --eski eklenirse eski mimari koşar
+python evals/many_requests.py
+python evals/domain_rules.py
 ```
+
+Eval'ler ajanlı mimariyi koşar. Karşılaştırmak için `--mimari tek`, `tek-uzun` (kılavuzlu tek döngü) veya `eski` ekle.
 
 Eski mimariyi çalıştırmak için: `cd eski && PYTHONPATH=.. python app.py`

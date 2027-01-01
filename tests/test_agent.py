@@ -1,4 +1,5 @@
 """Asistan döngüsü (agent.py); model ve arama sahte, sunucu gerekmez:  python -m unittest discover -s tests"""
+import asyncio
 import json
 import sys
 import types
@@ -15,7 +16,7 @@ except ImportError:
 
 from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
 
-from agent import MAX_HISTORY, MAX_TOOLS, Assistant, Conversation  # noqa: E402
+from agent import MAX_HISTORY, MAX_TOOLS, UNREADABLE, Assistant, Conversation  # noqa: E402
 from retriever import DEFAULT_AGENT_TOP_K  # noqa: E402
 from tools_pool import ALL_TOOLS  # noqa: E402
 
@@ -24,6 +25,11 @@ MAIL = {"recipient": "a@sirket.com", "subject": "s", "body": "b"}
 
 def ai(*calls, text=""):
     return AIMessage(text, tool_calls=[{"name": n, "args": a, "id": f"c{i}"} for i, (n, a) in enumerate(calls)])
+
+
+def broken_call(name):
+    """Argümanları geçerli JSON olmayan, bu yüzden çalıştırılamayan çağrı."""
+    return AIMessage("", invalid_tool_calls=[{"name": name, "args": "{bozuk", "id": "b", "error": "json"}])
 
 
 class FakeLLM:
@@ -104,6 +110,33 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             r = await self.build(ai(("send_email", MAIL)), ai(text="gitmedi")).handle("m")
         self.assertEqual((r.calls[0].status, r.text), ("tool_failed", "gitmedi"))
         self.assertIn("sunucu", self.llm.seen[1][-1].content)
+
+    async def test_tool_that_never_answers_does_not_lock_the_loop(self):
+        async def stuck(**_):
+            await asyncio.sleep(30)
+        tool = ALL_TOOLS["send_email"].model_copy(update={"func": None, "coroutine": stuck})
+        with mock.patch.dict(ALL_TOOLS, {"send_email": tool}), mock.patch("agent.TOOL_TIMEOUT", 0.05):
+            r = await asyncio.wait_for(self.build(ai(("send_email", MAIL)), ai(text="belirsiz")).handle("m"), 5)
+        self.assertEqual((r.calls[0].status, r.text), ("tool_failed", "belirsiz"))
+        self.assertIn("bilinmiyor", self.llm.seen[1][-1].content)
+
+    async def test_empty_reply_is_asked_again(self):
+        self.assertEqual((await self.build(ai(text=""), ai(text="tamam")).handle("m")).text, "tamam")
+
+    async def test_valid_call_beside_an_unreadable_one_still_runs(self):
+        mixed = broken_call("get_leave_balance")
+        mixed.tool_calls = ai(("send_email", MAIL)).tool_calls
+        r = await self.build(mixed, ai(text="gitti")).handle("m")
+        self.assertEqual([c.status for c in r.calls], ["ok"])
+        self.assertEqual(self.llm.seen[1][-1].content, UNREADABLE)
+
+    async def test_interrupted_reply_lists_done_failed_and_asked(self):
+        ask = ("ask_user", {"tool_name": "x", "missing": ["saat"], "question": "Saat kaç?"})
+        r = await self.build(ai(("send_email", MAIL), ask), TimeoutError()).handle("m")
+        self.assertIn(r.calls[0].output, r.text)
+        self.assertIn("Saat kaç?", r.text)
+        r = await self.build(TimeoutError()).handle("m")
+        self.assertIn("Hiçbir işlem yapılmadı", r.text)
 
     async def test_history_keeps_calls_and_their_tools(self):
         a = self.build(ai(("send_email", MAIL)), ai(text="gitti"), ai(text="rica ederim"), tools={"mail": ["send_email"]})

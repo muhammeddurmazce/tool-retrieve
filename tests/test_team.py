@@ -2,9 +2,9 @@
 import unittest
 from types import SimpleNamespace
 
-from test_agent import MAIL, FakeLLM, ai      # yolları ve sahte config'i de kurar
+from test_agent import MAIL, FakeLLM, ai, broken_call      # yolları ve sahte config'i de kurar
 
-from agent import Assistant, Conversation  # noqa: E402
+from agent import MAX_ROUNDS, UNREADABLE, Assistant, Conversation  # noqa: E402
 from team import DOMAINS, TeamAssistant, load_domain_prompts  # noqa: E402
 
 GUIDES = {d: f"KILAVUZ-{d}" for d in DOMAINS}
@@ -96,6 +96,27 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("12 gün", report)            # kesilen ajanın yaptığı iş raporda kalır
         self.assertTrue(r.error)
         self.assertEqual(len(r.questions), 1)
+
+    async def test_unreadable_call_is_asked_again_in_both_loops(self):
+        a = self.build(asistan=[broken_call("delegate"), ai(job("hr")), ai(text="bitti")],
+                       hr=[broken_call("get_leave_balance"), ai(("get_leave_balance", {})), ai(text="n")])
+        c = Conversation()
+        r = await a.handle("m", c)
+        self.assertEqual(([x.status for x in r.calls], r.text), (["ok"], "bitti"))
+        for who in ("asistan", "hr"):
+            self.assertEqual(self.seen(who)[1][-1].content, UNREADABLE)
+            self.assertNotEqual(self.seen(who)[2][-1].content, UNREADABLE)      # uyarı tek tur görünür
+        self.assertNotIn(UNREADABLE, [m.content for m in c.turns[0]])
+
+    async def test_interrupted_reply_tells_the_user_what_was_done(self):
+        a = self.build(asistan=[ai(job("hr")), TimeoutError()], hr=[ai(("get_leave_balance", {})), ai(text="n")])
+        r = await a.handle("m")
+        self.assertTrue(r.error)
+        self.assertIn("12 gün", r.text)
+
+    async def test_round_limit_tells_the_user_what_was_done(self):
+        a = self.build(asistan=[ai(job("hr"))] * MAX_ROUNDS, hr=[ai(("get_leave_balance", {})), *[ai(text="n")] * MAX_ROUNDS])
+        self.assertIn("12 gün", (await a.handle("m")).text)
 
     async def test_next_turn_agent_sees_old_reports(self):
         a = self.build(asistan=[ai(job("hr")), ai(text="12 gün"), ai(job("mail")), ai(text="gitti")],

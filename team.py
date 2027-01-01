@@ -15,8 +15,8 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.tools import tool
 
 import llm_trace
-from agent import (AGENT_TIMEOUT, INTERRUPTED, MAX_HISTORY, MAX_ROUNDS, MAX_TOOLS, Conversation, Reply, clean_thinking,
-                   now_text, run_loop)
+from agent import (AGENT_TIMEOUT, MAX_HISTORY, MAX_ROUNDS, MAX_TOOLS, Conversation, Reply, clean_thinking, now_text, run_loop,
+                   unfinished_text, unreadable)
 from config import get_main_llm
 from retriever import DomainToolRetriever
 from tools_pool import TOOL_DOMAINS
@@ -109,25 +109,28 @@ class TeamAssistant:
     async def handle(self, message: str, conversation: Optional[Conversation] = None) -> Reply:
         conversation = conversation or Conversation()
         turns = conversation.turns[-MAX_HISTORY:]
-        reply = Reply(INTERRUPTED)
+        reply = Reply("")
         new: List[BaseMessage] = [HumanMessage(message)]
         try:
             await self._loop(message, turns, new, reply)
         except Exception as exc:
             logger.warning(f"[Hata] {type(exc).__name__}: {exc}")
             reply.error = f"{type(exc).__name__}: {exc}"
-            new.append(AIMessage(INTERRUPTED))
+            new.append(AIMessage(unfinished_text(reply)))
         reply.text = new[-1].content
         conversation.turns.append(new)
         return reply
 
     async def _loop(self, message: str, turns: List[List[BaseMessage]], new: List[BaseMessage], reply: Reply) -> None:
         llm, history, done = self.llm.bind_tools([delegate]), [m for t in turns for m in t], set()
+        warning: List[BaseMessage] = []
         reports: List[str] = []         # bu mesajda şimdiye kadarki raporlar; sonraki ajanlar da görür
         for _ in range(MAX_ROUNDS):
             out = await llm_trace.call("asistan", llm, [
-                SystemMessage(ASSISTANT_PROMPT.format(now=now_text())), *history, *new], AGENT_TIMEOUT)
-            calls = out.tool_calls or []
+                SystemMessage(ASSISTANT_PROMPT.format(now=now_text())), *history, *new, *warning], AGENT_TIMEOUT)
+            calls, warning = out.tool_calls or [], unreadable(out)
+            if not calls and warning:
+                continue
             if not calls:
                 new.append(AIMessage(clean_thinking(out.content)))
                 return
@@ -149,13 +152,13 @@ class TeamAssistant:
             reports += [texts[c["id"]] for c in ready]
             new += [AIMessage(clean_thinking(out.content), tool_calls=calls),
                     *(ToolMessage(texts[c["id"]], tool_call_id=c["id"]) for c in calls)]
-        new.append(AIMessage("İşlemlerin tamamını bitiremedim."))
+        new.append(AIMessage(unfinished_text(reply)))
 
     async def _run_agent(self, domain: str, args: Dict[str, Any], message: str, turns: List[List[BaseMessage]],
                          reports: List[str], done: Set[str], reply: Reply) -> str:
         if domain not in self.domain_prompts:
             return f"'{domain}' adlı ajan yok."
-        work, own = str(args.get("work", "")), Reply(INTERRUPTED)
+        work, own = str(args.get("work", "")), Reply("Yarıda kesildim; yukarıda çağrısı görünmeyen işler yapılmadı.")
 
         async def find(queries: List[str]) -> List[str]:
             found = await self.retriever.retrieve(work, queries, domain=domain, cross_domain_fallback=False, apply_min_score=False)

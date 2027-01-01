@@ -9,6 +9,7 @@ Asistan: mesajdan arama ifadeleri çıkarır, yalnızca bulunan araçları bağl
 Sohbetin durumu mesaj geçmişidir (Conversation.turns): eksik bilgi, yarım kalan iş ve yapılmış işlemler ayrı
 bir kayıtta tutulmaz.
 """
+import asyncio
 import json
 import logging
 import re
@@ -30,8 +31,8 @@ logger = logging.getLogger(__name__)
 MAX_ROUNDS = 8          # bir mesajda en fazla model yanıtı
 MAX_HISTORY = 5         # modele verilen önceki tur sayısı
 MAX_TOOLS = 40          # aramanın bağlayabileceği araç; ifade başına 4 araç gelir, sınır çok istekli mesajı kesmemeli
-SEARCH_TIMEOUT, AGENT_TIMEOUT = 60.0, 90.0
-INTERRUPTED = "İşlem yarıda kesildi. Yukarıdaki araç sonuçları geçerli; kalan işler yapılmadı."
+SEARCH_TIMEOUT, AGENT_TIMEOUT, TOOL_TIMEOUT = 60.0, 90.0, 60.0
+UNREADABLE = "(Sistem) Son yanıtın boş geldi ya da araç çağrın okunamadı; o çağrı çalışmadı. Çağrıyı yeniden yap ya da yanıtını yaz."
 
 try:
     TIMEZONE = ZoneInfo("Europe/Istanbul")
@@ -128,6 +129,23 @@ def invalid_email(args: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     return None
 
 
+def unfinished_text(reply: "Reply") -> str:
+    """Döngü son yanıtı yazamadan bittiyse kullanıcıya giden metin: ne yapıldığı çağrı kayıtlarından yazılır."""
+    done = [f"- {c.output}" for c in reply.calls if c.status == "ok"]
+    failed = [f"- {c.output}" for c in reply.calls if c.status in {"error", "tool_failed"}]
+    asked = [f"- {q.get('question', '')}" for q in reply.questions]
+    lines = ["İsteklerinin hepsini tamamlayamadım, işlem yarıda kesildi."]
+    for title, items in (("Tamamlananlar:", done), ("Yapılamayan veya sonucu bilinmeyenler:", failed), ("Yanıtını beklediklerim:", asked)):
+        lines += [title, *items] if items else []
+    return "\n".join([*lines, "Burada yazmayan işler yapılmadı." if done or failed else "Hiçbir işlem yapılmadı."])
+
+
+def unreadable(out: Any) -> List[BaseMessage]:
+    """Yanıt boşsa ya da bir araç çağrısı okunamadıysa modele yalnızca sonraki turda gösterilecek uyarı; değilse boş liste."""
+    empty = not out.tool_calls and not clean_thinking(out.content)
+    return [HumanMessage(UNREADABLE)] if empty or getattr(out, "invalid_tool_calls", None) else []
+
+
 def call_key(name: str, args: Dict[str, Any]) -> str:
     return name + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
 
@@ -144,7 +162,10 @@ async def run_tool(name: str, args: Dict[str, Any], bound: Dict[str, None], done
         return ToolCall(name, "invalid_address", args, f"Yapılmadı: {bad[0]} geçerli bir e-posta adresi değil "
                                                        f"({bad[1]!r}). Adres bilinmiyorsa ask_user ile sor.")
     try:
-        result = await ALL_TOOLS[name].ainvoke(args)
+        result = await asyncio.wait_for(ALL_TOOLS[name].ainvoke(args), TOOL_TIMEOUT)
+    except asyncio.TimeoutError:
+        return ToolCall(name, "tool_failed", args, f"{name} {TOOL_TIMEOUT:g} saniyede yanıt vermedi; işlemin yapılıp "
+                                                   "yapılmadığı bilinmiyor.")
     except Exception as exc:
         return ToolCall(name, "tool_failed", args, f"Yapılamadı: {exc}")
     # Gerçek sistemler iş hatasını {"status": "rejected", "message": ...} olarak döndürebilir.
@@ -158,11 +179,14 @@ async def run_loop(step: str, llm: Any, system: Callable[[Iterable[str]], str], 
                    new: List[BaseMessage], bound: Dict[str, None], done: Set[str], reply: Reply,
                    find: Callable[[List[str]], Awaitable[List[str]]]) -> None:
     """Model araç çağırmayan bir yanıt verene kadar sürer; mesajları new'e, çağrı ve soruları reply'a ekler."""
+    warning: List[BaseMessage] = []
     for _ in range(MAX_ROUNDS):
         reply.bound_tools = list(dict.fromkeys([*reply.bound_tools, *bound]))
         tools = [*(ALL_TOOLS[n] for n in bound), find_tools, ask_user]
-        out = await llm_trace.call(step, llm.bind_tools(tools), [SystemMessage(system(bound)), *history, *new], AGENT_TIMEOUT)
-        calls = out.tool_calls or []
+        out = await llm_trace.call(step, llm.bind_tools(tools), [SystemMessage(system(bound)), *history, *new, *warning], AGENT_TIMEOUT)
+        calls, warning = out.tool_calls or [], unreadable(out)
+        if not calls and warning:
+            continue
         if not calls:
             new.append(AIMessage(clean_thinking(out.content)))
             return
@@ -183,7 +207,7 @@ async def run_loop(step: str, llm: Any, system: Callable[[Iterable[str]], str], 
             logger.info(f"[{step}] {name}({args}) -> {text}")
             results.append(ToolMessage(text, tool_call_id=c["id"]))
         new += [AIMessage(clean_thinking(out.content), tool_calls=calls), *results]
-    new.append(AIMessage("İşlemlerin tamamını bitiremedim."))
+    new.append(AIMessage(unfinished_text(reply)))
 
 
 # ---------------------------------------------------------------- asistan
@@ -215,7 +239,7 @@ class Assistant:
     async def handle(self, message: str, conversation: Optional[Conversation] = None) -> Reply:
         conversation = conversation or Conversation()
         turns = conversation.turns[-MAX_HISTORY:]
-        reply = Reply(INTERRUPTED)
+        reply = Reply("")
         new: List[BaseMessage] = [HumanMessage(message)]
         try:
             await self._loop(message, turns, new, reply)
@@ -223,7 +247,7 @@ class Assistant:
             # Yapılmış işlemler geçmişte kalmalı; yoksa kullanıcı yeniden isteyince ikinci kez yapılırlar.
             logger.warning(f"[Hata] {type(exc).__name__}: {exc}")
             reply.error = f"{type(exc).__name__}: {exc}"
-            new.append(AIMessage(INTERRUPTED))
+            new.append(AIMessage(unfinished_text(reply)))
         reply.text = new[-1].content
         conversation.turns.append(new)
         return reply

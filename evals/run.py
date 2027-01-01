@@ -1,15 +1,15 @@
 """
 eski/evals'teki uçtan uca senaryoları seçilen mimariyle koşar.
 
-    --mimari tek        agent.py: tek döngü (varsayılan)
+    --mimari tek        agent.py: ajansız tek döngü
     --mimari tek-uzun   agent.py + bağlanan alanların uzun kılavuzları (prompts/)
-    --mimari ajanli     team.py: asistan + alan ajanları, her ajan kendi kılavuzuyla
+    --mimari ajanli     team.py: asistan + alan ajanları, her ajan kendi kılavuzuyla (varsayılan)
     --mimari eski       eski/: baştan plan yapan çok ajanlı yapı
 
     python evals/run.py partial  --only d,h --repeat 3
     python evals/run.py multi    --only i
     python evals/run.py scenario 5
-    python evals/run.py partial --mimari ajanli
+    python evals/run.py partial --mimari tek
 
 Senaryolar ve ölçütler aynıdır. Yeni asistanda karşılığı olmayan iç durum denetimleri (bekleyen iş kaydı,
 CONDITION_NOT_MET kodu) atlanır; onların sonucu olan davranış (yanlış yazma, eksik yazma) denetlenmeye devam eder.
@@ -97,7 +97,7 @@ ARCHITECTURES = {"tek": NewAssistant, "tek-uzun": LongPromptAssistant, "ajanli":
 def pick(args):
     """(mimari sınıfı, kalan argümanlar)"""
     args = list(args)
-    name = "tek"
+    name = "ajanli"
     if "--mimari" in args:
         i = args.index("--mimari")
         name = args[i + 1]
