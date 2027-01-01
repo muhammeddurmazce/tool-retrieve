@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.tools import tool
 
 import llm_trace
-from agent import (AGENT_TIMEOUT, MAX_HISTORY, MAX_ROUNDS, MAX_TOOLS, Conversation, Reply, clean_thinking, now_text, run_loop,
+from agent import (AGENT_TIMEOUT, MAX_HISTORY, MAX_ROUNDS, MAX_TOOLS, Conversation, Job, Reply, clean_thinking, now_text, run_loop,
                    unfinished_text, unreadable)
 from config import get_main_llm
 from retriever import DomainToolRetriever
@@ -137,6 +137,9 @@ class TeamAssistant:
             # Aynı yanıtta verilen başka bir ajanı bekleyen iş çalışmaz: asistan o raporu görüp yeniden karar verir.
             texts = waiting_calls(calls)
             ready = [c for c in calls if c["id"] not in texts]
+            for c in calls:
+                if c["id"] in texts:
+                    logger.info(f"[{c['args'].get('agent')}] bekletildi, {c['args'].get('waits_for')} raporu bekleniyor: {c['args'].get('work')}")
             # Farklı ajanlar aynı anda, aynı ajanın çağrıları sırayla çalışır.
             groups: Dict[str, List[dict]] = {}
             for c in ready:
@@ -161,24 +164,25 @@ class TeamAssistant:
         work, own = str(args.get("work", "")), Reply("Yarıda kesildim; yukarıda çağrısı görünmeyen işler yapılmadı.")
 
         async def find(queries: List[str]) -> List[str]:
-            found = await self.retriever.retrieve(work, queries, domain=domain, cross_domain_fallback=False, apply_min_score=False)
+            found = await self.retriever.retrieve(work, queries, domain=domain)
             return [n for n in found.tool_names if TOOL_DOMAINS[n] == domain]
 
         def system(_: Iterable[str]) -> str:
             return AGENT_PROMPT.format(guide=self.domain_prompts[domain], now=now_text())
 
-        queries = [str(q) for q in args.get("tool_searches") or []] or [work]
+        own.queries = [str(q) for q in args.get("tool_searches") or []] or [work]
+        reply.jobs.append(Job(domain, work, own))
         new: List[BaseMessage] = [HumanMessage(
             f"Önceki konuşma:\n{history_text(turns)}\n\nKullanıcının son mesajı:\n{message}\n\n"
             f"Bu mesajda ajanların şimdiye kadarki raporları:\n{chr(10).join(reports) or '-'}\n\nSANA VERİLEN İŞ:\n{work}")]
-        logger.info(f"[{domain}] {work} | arama: {queries}")
+        logger.info(f"[{domain}] {work} | arama: {own.queries}")
         try:
-            await run_loop(f"ajan {domain}", self.llm, system, [], new, dict.fromkeys(await find(queries)), done, own, find)
+            await run_loop(f"ajan {domain}", self.llm, system, [], new, dict.fromkeys(await find(own.queries)), done, own, find)
             own.text = new[-1].content
         except Exception as exc:        # diğer ajanların sonucu kaybolmasın; yapılan çağrılar raporda kalır
             logger.warning(f"[{domain}] {type(exc).__name__}: {exc}")
             reply.error = own.error = f"{domain}: {type(exc).__name__}: {exc}"
-        reply.queries += queries
+        reply.queries += own.queries
         reply.calls += own.calls
         reply.questions += own.questions
         reply.bound_tools = list(dict.fromkeys([*reply.bound_tools, *own.bound_tools]))
