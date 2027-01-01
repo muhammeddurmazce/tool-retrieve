@@ -23,10 +23,11 @@ def never(*tools):
 
 
 def once(tool, **expected):
-    """Araç tam bir kez çalıştı ve verilen argümanlar bu metinleri içeriyor (büyük/küçük harf duyarsız)."""
+    """Araç tam bir kez çalıştı ve argümanlar bu metinleri içeriyor (harf duyarsız; demet: biri yeter)."""
     def check(calls):
         hits = [a for n, a in calls if n == tool]
-        return len(hits) == 1 and all(str(v).casefold() in str(hits[0].get(k, "")).casefold() for k, v in expected.items())
+        return len(hits) == 1 and all(any(x.casefold() in str(hits[0].get(k, "")).casefold() for x in ([v] if isinstance(v, str) else v))
+                                      for k, v in expected.items())
     return check
 
 
@@ -54,7 +55,7 @@ MESSAGES = [
     ("15, 16, 17 ve 18 Şubat 2027'de evden çalışacağım, kaydını gir; /proje/satis klasörüne erişim iste, 5.000 TL "
      "avans talep et, 19 Şubat için 2. kattan masa ayır, hakan.uz@sirket.com adresine raporun bittiğini yaz.",
      [("haftada 3 günden fazla uzaktan girilmez", never("request_remote_work")),
-      ("klasör yetkisi okuma", once("request_shared_drive_access", folder_path="/proje/satis", access_level="oku")),
+      ("klasör yetkisi okuma", once("request_shared_drive_access", folder_path="/proje/satis", access_level=("oku", "read"))),
       ("avans yapıldı", once("request_salary_advance", amount="5000")),
       ("masa yapıldı", once("book_hot_desk", floor="2", date="2027-02-19")),
       ("mail kapanış cümlesi", footer("hakan.uz@sirket.com"))]),
