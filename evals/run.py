@@ -30,6 +30,9 @@ import agent                                   # noqa: E402  (ortak modüller k�
 import team                                    # noqa: E402
 import llm_trace                               # noqa: E402
 import run_log                                 # noqa: E402
+# Eski mimari kendi retriever'ını kullanır: reranker ve alanlar arası yedek arama kökteki sürümde yok.
+sys.modules.pop("retriever")
+sys.path.insert(0, str(ROOT / "eski"))
 import assistant as old                        # noqa: E402  (eski/assistant.py)
 from specialized_agent import AgentExecutionResult, ToolExecutionRecord  # noqa: E402
 from tools_pool import TOOL_DOMAINS            # noqa: E402

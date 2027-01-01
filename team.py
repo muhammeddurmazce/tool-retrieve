@@ -161,7 +161,7 @@ class TeamAssistant:
         work, own = str(args.get("work", "")), Reply("Yarıda kesildim; yukarıda çağrısı görünmeyen işler yapılmadı.")
 
         async def find(queries: List[str]) -> List[str]:
-            found = await self.retriever.retrieve(work, queries, domain=domain, cross_domain_fallback=False, apply_min_score=False)
+            found = await self.retriever.retrieve(work, queries, domain=domain)
             return [n for n in found.tool_names if TOOL_DOMAINS[n] == domain]
 
         def system(_: Iterable[str]) -> str:
