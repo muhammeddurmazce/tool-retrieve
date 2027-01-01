@@ -27,7 +27,7 @@ okunamayan model yanıtı yeniden istenir. Son yanıt yazılamadan kesilirse kul
 - Gizlilik ve tutar sınırı gibi kesin kurallar yalnızca kılavuzda yazıyor; model bunlara her zaman uymuyor. Gerçek
   araçlarda bunları aracın kendisi ya da bir onay adımı denetlemeli.
 - Ham araç çıktıları sonraki ajanlara ve 5 tur boyunca geçmişe taşınır; uzun çıktılı araçlarda context'i büyütür.
-- `prompts/` içindeki kılavuzlar temsilidir. Web arayüzü yalnızca eski mimaride var (`eski/`).
+- `prompts/` içindeki kılavuzlar temsilidir.
 
 ## Dosyalar
 
@@ -37,6 +37,7 @@ okunamayan model yanıtı yeniden istenir. Son yanıt yazılamadan kesilirse kul
 | `agent.py` | Ajanın araç döngüsü; ayrıca karşılaştırma için ajansız tek döngülü asistan |
 | `prompts/` | Alan kılavuzları |
 | `retriever.py`, `tools_pool.py` | Araç araması ve 102 sahte araç |
+| `app.py`, `ui.html` | Web arayüzü: sohbet, canlı akış izi, ajanlara verilen işler ve sonuçları |
 | `main.py` | Konsol sohbeti |
 | `evals/run.py` | Kısmi başarı, çok turlu ve uçtan uca senaryolar; mesaj başına maliyeti yazar |
 | `evals/many_requests.py`, `evals/domain_rules.py` | Beş-altı istekli mesajlar; alan kılavuzlarına uyma |
@@ -50,7 +51,8 @@ python -m venv venv
 pip install -r requirements.txt
 cp config.example.py config.py                      # sunucu adresi, model adları
 
-python main.py                                      # LOG_LEVEL=INFO verilen işleri, aramayı ve araç çağrılarını gösterir
+python app.py                                       # web arayüzü: http://127.0.0.1:8765
+python main.py                                      # konsol; LOG_LEVEL=INFO verilen işleri, aramayı ve araç çağrılarını gösterir
 python -m unittest discover -s tests                # model gerekmez
 
 python evals/run.py partial --only d,h --repeat 3   # kısmi başarı
@@ -62,4 +64,4 @@ python evals/domain_rules.py
 
 Eval'ler ajanlı mimariyi koşar. Karşılaştırmak için `--mimari tek`, `tek-uzun` (kılavuzlu tek döngü) veya `eski` ekle.
 
-Eski mimariyi çalıştırmak için: `cd eski && PYTHONPATH=.. python app.py`
+Eski mimarinin arayüzü (kendi `retriever.py` kopyasını kullanır): `cd eski && PYTHONPATH=.. python app.py`

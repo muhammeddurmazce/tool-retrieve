@@ -90,6 +90,15 @@ class Reply:
     calls: List[ToolCall] = field(default_factory=list)
     questions: List[Dict[str, Any]] = field(default_factory=list)
     error: Optional[str] = None         # model yanıt vermediyse neden
+    jobs: List["Job"] = field(default_factory=list)     # ajanlı yapıda verilen işler, veriliş sırasıyla
+
+
+@dataclass
+class Job:
+    """Bir ajana verilen iş; reply o ajanın kendi sonucudur."""
+    agent: str
+    work: str
+    reply: Reply
 
 
 @dataclass
