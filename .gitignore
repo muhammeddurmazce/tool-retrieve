@@ -11,3 +11,6 @@ venv/
 # Embedding önbelleği ve çıktılar
 .tool_index_cache/
 *.log
+
+# Eval kayıtları
+eval_runs/

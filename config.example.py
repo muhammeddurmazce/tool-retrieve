@@ -9,8 +9,8 @@ sunucu (ör. vLLM) içindir; farklı bir sağlayıcı kullanıyorsanız üç fon
 dönüş değerini değiştirmeniz yeterli.
 
 Kod yalnızca şu üç fonksiyonu kullanır:
-    get_router_llm()  -> planlayıcı, sentez ve (açıksa) reranker
-    get_main_llm()    -> uzman ajanlar (bind_tools desteklemeli)
+    get_router_llm()  -> tek döngünün arama ifadeleri; eski/ içinde planlayıcı ve sentez
+    get_main_llm()    -> asistan ve alan ajanları (bind_tools desteklemeli)
     get_embeddings()  -> araç araması için embedding modeli
 """
 
