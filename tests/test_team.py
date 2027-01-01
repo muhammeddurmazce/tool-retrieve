@@ -65,6 +65,22 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         r = await a.handle("m")
         self.assertEqual((r.bound_tools, r.calls[0].status), (["get_leave_balance"], "rejected"))
 
+    async def test_job_waiting_for_another_agent_starts_only_after_its_report(self):
+        name, args = job("mail", "girildiğini bildir")
+        waiting = (name, {**args, "waits_for": ["hr"]})
+        a = self.build(asistan=[ai(job("hr"), waiting), ai(waiting), ai(text="bitti")],
+                       hr=[ai(("get_leave_balance", {})), ai(text="n")], mail=[ai(("send_email", MAIL)), ai(text="n")])
+        r = await a.handle("m")
+        self.assertEqual([c.tool_name for c in r.calls], ["get_leave_balance", "send_email"])
+        self.assertIn("Henüz verilmedi", self.seen("asistan")[1][-1].content)
+        self.assertIn("12 gün", self.seen("mail")[0][1].content)
+
+    async def test_agents_waiting_for_each_other_still_run(self):
+        calls = [(n, {**x, "waits_for": [w]}) for (n, x), w in ((job("hr"), "office"), (job("office"), "hr"))]
+        a = self.build(asistan=[ai(*calls), ai(text="bitti")], hr=[ai(text="n")], office=[ai(text="n")])
+        await a.handle("m")
+        self.assertEqual((len(self.seen("hr")), len(self.seen("office"))), (1, 1))
+
     async def test_same_write_runs_once_even_if_delegated_twice(self):
         a = self.build(asistan=[ai(job("mail"), job("mail")), ai(text="bitti")],
                        mail=[ai(("send_email", MAIL)), ai(text="n"), ai(("send_email", MAIL)), ai(text="n")])

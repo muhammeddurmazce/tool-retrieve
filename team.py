@@ -48,9 +48,10 @@ Ajanlar:
 
 - Mesajdaki her isteği izle: sonunda her biri yapılmış, yapılamamış ya da kullanıcıya sorulmuş olmalı.
 - Bir ajana, şimdi yapılabilecek bütün işlerini tek çağrıda ver. Birbirini beklemeyen ajanları aynı yanıtta çağır.
-- Bir iş başka bir ajanın getireceği bilgiye veya bir koşula bağlıysa önce o bilgiyi getirt, raporu gördükten sonra ver.
-- İşi kullanıcının verdiği bütün değerlerle yaz; değer uydurma, karar ekleme. Bilgisi eksik görünen işi de ver: neyin
-  gerektiğini ajan bilir ve sorar.
+- Bir iş başka bir işin sonucuna dayanıyorsa (onun getireceği bilgiyi kullanıyor, onu koşul alıyor ya da yapıldığını
+  birine bildiriyorsa) önce ötekini ver, raporunu gördükten sonra bunu ver.
+- İşi kullanıcının sözleriyle ve verdiği bütün değerlerle yaz. Nasıl yapılacağını ajan bilir: kullanıcının istemediği
+  içerik, ayrıntı, zaman veya koşul ekleme, metni ajan yerine yazma. Bilgisi eksik görünen işi de ver; gerekeni ajan sorar.
 - Ajanın bir kural nedeniyle yapmadığı ya da hata alan işi yeniden verme, başka yoldan deneme. Geçmişte yapılmış bir işi
   kullanıcı açıkça istemedikçe tekrarlatma.
 - Hiçbir ajanın alanına girmeyen işin yapılamadığını söyle, benzer başka bir işlem yaptırma.
@@ -61,7 +62,8 @@ AGENT_PROMPT = """{guide}
 
 # Çalışma biçimi
 Zaman: {now}
-- Sana verilen işi bağlı araçlarla yap. Mesajdaki diğer istekler başka ajanlardadır; onları yapma.
+- Sana verilen iş, mesajdaki hangi isteklerin sende olduğunu söyler; diğerleri başka ajanlardadır, onları yapma. Ne
+  istendiğini kullanıcının sözleri belirler: işte kullanıcının istemediği bir ayrıntı geçiyorsa onu yapma ve sorma.
 - Olgusal değerleri (tarih, adres, tutar, ad, numara) yalnızca kullanıcının sözlerinden veya sonuçlardan al, uydurma.
   "yarın", "salı" gibi günleri kendin çöz; yılı söylenmemiş tarih için en yakın gelecek yılı al.
 - Uygun araç bağlı değilse find_tools ile ara. Bilgisi eksik işi ask_user ile sor, diğerlerini yap.
@@ -70,8 +72,20 @@ Zaman: {now}
 
 
 @tool
-def delegate(agent: Literal["hr", "mail", "finance", "it", "office"], work: str, tool_searches: List[str]) -> str:
-    """Bir alan ajanına iş verir ve raporunu döndürür. 'work': yapılacak işler, kullanıcının verdiği değerlerle. 'tool_searches': ajanın araçlarını bulmak için, her işlem veya bilgi için değer içermeyen kısa bir arama ifadesi."""
+def delegate(agent: Literal["hr", "mail", "finance", "it", "office"],
+             waits_for: List[Literal["hr", "mail", "finance", "it", "office"]], work: str, tool_searches: List[str]) -> str:
+    """Bir alan ajanına iş verir ve raporunu döndürür. 'waits_for': bu iş, henüz raporu gelmemiş başka bir ajanın işine dayanıyorsa (sonucunu kullanıyor, koşul alıyor ya da yapıldığını bildiriyorsa) o ajan; dayanmıyorsa boş liste. 'work': ajanın yapacağı istekler, kullanıcının sözleri ve verdiği değerlerle; ek ayrıntı veya hazır metin olmadan. 'tool_searches': ajanın araçlarını bulmak için, her işlem veya bilgi için değer içermeyen kısa bir arama ifadesi."""
+
+
+def waiting_calls(calls: List[dict]) -> Dict[str, str]:
+    """Bu yanıttaki başka bir ajanın sonucunu bekleyen çağrılar: kimlik -> asistana dönen metin."""
+    agents = {str((c["args"] or {}).get("agent")) for c in calls}
+    waits = {c["id"]: [a for a in (c["args"] or {}).get("waits_for") or [] if a in agents and a != c["args"].get("agent")]
+             for c in calls}
+    if all(waits.values()):         # herkes birbirini bekliyorsa hiçbiri başlamazdı
+        return {}
+    return {i: f"Henüz verilmedi: {', '.join(w)} ajanının sonucunu bekliyor. Rapora göre hâlâ gerekiyorsa şimdi yeniden ver."
+            for i, w in waits.items() if w}
 
 
 def report_text(reply: Reply) -> str:
@@ -117,11 +131,13 @@ class TeamAssistant:
             if not calls:
                 new.append(AIMessage(clean_thinking(out.content)))
                 return
+            # Aynı yanıtta verilen başka bir ajanı bekleyen iş çalışmaz: asistan o raporu görüp yeniden karar verir.
+            texts = waiting_calls(calls)
+            ready = [c for c in calls if c["id"] not in texts]
             # Farklı ajanlar aynı anda, aynı ajanın çağrıları sırayla çalışır.
             groups: Dict[str, List[dict]] = {}
-            for c in calls:
+            for c in ready:
                 groups.setdefault(str((c["args"] or {}).get("agent")), []).append(c)
-            texts: Dict[str, str] = {}
 
             async def run_group(domain: str, group: List[dict]) -> None:
                 seen = list(reports)
@@ -130,7 +146,7 @@ class TeamAssistant:
                     seen.append(texts[c["id"]])
 
             await asyncio.gather(*(run_group(d, g) for d, g in groups.items()))
-            reports += [texts[c["id"]] for c in calls]
+            reports += [texts[c["id"]] for c in ready]
             new += [AIMessage(clean_thinking(out.content), tool_calls=calls),
                     *(ToolMessage(texts[c["id"]], tool_call_id=c["id"]) for c in calls)]
         new.append(AIMessage("İşlemlerin tamamını bitiremedim."))
