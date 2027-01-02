@@ -48,7 +48,7 @@
   #sideBody { flex: 1; overflow-y: auto; padding: 8px 16px 16px; }
   #sideBody button.small { font-size: 12px; padding: 2px 8px; }
   #totals { color: var(--muted); font-size: 12px; margin: 4px 0 2px; min-height: 18px; }
-  details > summary { cursor: pointer; user-select: none; list-style: none; }
+  details > summary { cursor: pointer; list-style: none; }
   details > summary::-webkit-details-marker { display: none; }
   details > summary::before { content: "▸"; color: var(--muted); flex: none; width: 10px; }
   details[open] > summary::before { content: "▾"; }
@@ -104,6 +104,7 @@
 <div id="sideBody">
 <div id="totals"></div>
 <button class="small" id="openAll">Hepsini aç</button> <button class="small" id="closeAll">Hepsini kapat</button>
+<button class="small" id="copyTrace" title="Kapalı bölümler dahil bütün adımları başlıklarıyla kopyalar">İzi kopyala</button>
 <div id="trace"><span class="muted">Bir mesaj gönderince her katmana giden ve ondan gelen veri burada görünür.</span></div>
 </div>
 </section>
@@ -180,7 +181,7 @@ function callsText(calls) { return calls.map(c => `${c.name}(${JSON.stringify(c.
 const ROLES = {system: "sistem promptu", human: "kullanıcı / görev", ai: "modelin önceki yanıtı", tool: "araç / ajan sonucu"};
 const VIEWS = {
   model: {
-    name: n => n.title === "asistan" ? `Asistan · ${n.round}. karar` : "Ajan modeli",
+    name: n => n.title === "asistan" ? `Asistan · ${n.round}. karar` : agentName(n.title.replace(/^ajan /, "")) + " modeli",
     brief: n => {
       const r = n.received;
       if (!r) return `${n.sent.messages.length} mesaj, ${n.sent.tools.length} araç gönderildi`;
@@ -288,6 +289,45 @@ function drawTotals() {
     `${sum("tokens_out").toLocaleString("tr")} token çıktı`, `${all.filter(n => n.kind === "search").length} arama`,
     `${all.filter(n => n.kind === "tool").length} araç çağrısı`, turn.elapsed != null && `${turn.elapsed} sn`].filter(Boolean).join(" · ");
 }
+// İzin düz metni: kapalı bölümler dahil her şey. Uzun bir metin ikinci kez geçerse ilk geçtiği adıma gönderme yapılır.
+function traceText() {
+  const turn = turns[selected], out = [], seen = new Map();
+  const add = (pad, text) => out.push(String(text).split("\n").map(l => pad + l).join("\n"));
+  const once = (text, where) => {
+    if (text.length < 200) return text;
+    if (seen.has(text)) return `(aynısı: ${seen.get(text)})`;
+    seen.set(text, where);
+    return text;
+  };
+  const write = (n, depth) => {
+    const pad = "  ".repeat(depth), status = statusOf(n), r = n.received, where = `${VIEWS[n.kind].name(n)}, @${n.t.toFixed(1)}`;
+    const num = [status && status[1], n.seconds != null && `${n.seconds.toFixed(1)} sn`, r?.tokens_in != null && `${r.tokens_in} token girdi, ${r.tokens_out} token çıktı`];
+    add(pad, `\n### ${where}${num.filter(Boolean).map(x => " · " + x).join("")}`);
+    add(pad, "GİDEN:");
+    if (n.kind === "model") {
+      for (const m of n.sent.messages)
+        add(pad + "  ", `[${ROLES[m.role] || m.role}] ${once([m.content, callsText(m.tool_calls || [])].filter(Boolean).join("\n"), where)}`);
+      add(pad + "  ", `[bağlı araçlar] ${n.sent.tools.map(t => t.name).join(", ")}`);
+      for (const t of n.sent.tools.filter(t => !seen.has(t.name))) { seen.set(t.name, where); add(pad + "    ", JSON.stringify(t)); }
+    } else add(pad + "  ", pretty(n.sent));
+    for (const k of descendants(n)) write(k, depth + 1);
+    add(pad, "GELEN:");
+    if (!r) return add(pad + "  ", "(henüz gelmedi)");
+    const shown = n.kind === "model" ? {error: r.error, reasoning: r.reasoning, text: r.text, tool_calls: callsText(r.tool_calls || []),
+      invalid_tool_calls: r.invalid_tool_calls?.length ? r.invalid_tool_calls : ""} : r;
+    for (const [k, v] of Object.entries(shown)) if (v && v.length !== 0) add(pad + "  ", `[${k}] ${pretty(v)}`);
+  };
+  add("", `## Kullanıcının mesajı\n${turn.msg}\n\n${$("totals").textContent}`);
+  for (const n of nodes.values()) if (n.parent == null) write(n, 0);
+  add("", `\n## Kullanıcıya giden yanıt\n${turn.error ? `(hata: ${turn.error})\n` : ""}${turn.reply ?? "(henüz gelmedi)"}`);
+  return out.join("\n");
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* pano izni yoksa ya da sayfa localhost değilse */ }
+  const t = Object.assign(document.createElement("textarea"), {value: text});
+  document.body.appendChild(t); t.select();
+  try { return document.execCommand("copy"); } finally { t.remove(); }
+}
 function renderTrace(i, onlyNew) {
   if (i !== selected) return;
   const turn = turns[i], side = $("sideBody");
@@ -374,6 +414,12 @@ $("newChat").addEventListener("click", newConversation);
 const setAll = (open) => $("trace").querySelectorAll(".node").forEach(el => { el.open = open; });
 $("openAll").addEventListener("click", () => setAll(true));
 $("closeAll").addEventListener("click", () => setAll(false));
+$("copyTrace").addEventListener("click", async (e) => {
+  if (selected < 0) return;
+  const button = e.target;
+  button.textContent = await copyText(traceText()) ? "Kopyalandı" : "Kopyalanamadı";
+  setTimeout(() => { button.textContent = "İzi kopyala"; }, 1500);
+});
 
 newConversation().catch(e => { $("convInfo").textContent = "Sunucuya bağlanılamadı: " + e.message; });
 </script>

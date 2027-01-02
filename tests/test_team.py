@@ -53,6 +53,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.tool_name for c in r.calls], ["get_leave_balance", "send_email"])
         self.assertIn("12 gün", self.seen("mail")[0][1].content)
         self.assertIn("bakiyemi mail at", self.seen("mail")[0][1].content)
+        self.assertIn("diğer istekler sana gelmedi", self.seen("mail")[0][1].content)
 
     async def test_each_prompt_holds_only_its_own_guide(self):
         a = self.build(asistan=[ai(job("hr"), job("office")), ai(text="bitti")], hr=[ai(text="n")], office=[ai(text="n")])

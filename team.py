@@ -69,7 +69,7 @@ Zaman: {now}
   "yarın", "salı" gibi günleri kendin çöz; yılı söylenmemiş tarih için en yakın gelecek yılı al.
 - Uygun araç bağlı değilse find_tools ile ara. Bilgisi eksik işi ask_user ile sor, diğerlerini yap.
 - Birbirini beklemeyen çağrıları aynı yanıtta yap. Hata veren aracı yeniden deneme.
-- Bitince asistana kısa bir not yaz: yapmadığın iş varsa hangisi ve neden."""
+- Bitince asistana kısa bir not yaz: sana verilen işin sonucu; yapılmayan kısmı varsa hangisi ve neden."""
 
 
 @tool
@@ -175,8 +175,11 @@ class TeamAssistant:
 
         queries = [str(q) for q in args.get("tool_searches") or []] or [work]
         new: List[BaseMessage] = [HumanMessage(
-            f"Önceki konuşma:\n{history_text(turns)}\n\nKullanıcının son mesajı:\n{message}\n\n"
-            f"Bu mesajda ajanların şimdiye kadarki raporları:\n{chr(10).join(reports) or '-'}\n\nSANA VERİLEN İŞ:\n{work}")]
+            # Kılavuzlar "başka birimin işi sana geldiğinde belirt" der: diğer isteklerin gelmediği söylenmezse ajan onları da raporlar.
+            f"Önceki konuşma:\n{history_text(turns)}\n\nKullanıcının asistana yazdığı son mesaj (bağlam için; içindeki diğer "
+            f"istekler sana gelmedi, onları asistan takip ediyor):\n{message}\n\n"
+            f"Bu mesajda ajanların şimdiye kadarki raporları:\n{chr(10).join(reports) or '-'}\n\n"
+            f"SANA VERİLEN İŞ (yalnızca bunu yap ve yalnızca bunu raporla):\n{work}")]
         logger.info(f"[{domain}] {work} | arama: {queries}")
         try:
             await run_loop(f"ajan {domain}", self.llm, system, [], new, dict.fromkeys(await find(queries)), done, own, find)
