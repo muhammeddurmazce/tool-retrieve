@@ -33,6 +33,7 @@ okunamayan model yanıtı yeniden istenir. Son yanıt yazılamadan kesilirse kul
 
 Arayüzün sağ yarısı seçili mesajın bütün adımlarını çalışırken gösterir. Ajanın adımları kendi kutusunun içindedir; bir adıma
 tıklayınca giden ve gelen veri kesilmeden açılır.
+"İzi kopyala" kapalı bölümler dahil bütün adımları başlıklarıyla düz metin olarak kopyalar.
 
 | Adım | Giden | Gelen |
 | --- | --- | --- |
