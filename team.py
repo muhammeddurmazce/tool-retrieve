@@ -70,7 +70,7 @@ Zaman: {now}
   "yarın", "salı" gibi günleri kendin çöz; yılı söylenmemiş tarih için en yakın gelecek yılı al.
 - Uygun araç bağlı değilse find_tools ile ara. Bilgisi eksik işi ask_user ile sor, diğerlerini yap.
 - Birbirini beklemeyen çağrıları aynı yanıtta yap. Hata veren aracı yeniden deneme.
-- Bitince asistana kısa bir not yaz: sana verilen işin sonucu; yapılmayan kısmı varsa hangisi ve neden."""
+- Bitince araç çağırmadan asistana kısa bir not yaz: sana verilen işin sonucu; yapılmayan kısmı varsa hangisi ve neden."""
 
 
 @tool
