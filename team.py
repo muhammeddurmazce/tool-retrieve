@@ -14,8 +14,9 @@ from typing import Any, Dict, Iterable, List, Literal, Optional, Set
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
+import flow_trace
 import llm_trace
-from agent import (AGENT_TIMEOUT, MAX_HISTORY, MAX_ROUNDS, MAX_TOOLS, Conversation, Job, Reply, clean_thinking, now_text, run_loop,
+from agent import (AGENT_TIMEOUT, MAX_HISTORY, MAX_ROUNDS, MAX_TOOLS, Conversation, Reply, clean_thinking, now_text, run_loop,
                    unfinished_text, unreadable)
 from config import get_main_llm
 from retriever import DomainToolRetriever
@@ -127,7 +128,7 @@ class TeamAssistant:
         reports: List[str] = []         # bu mesajda şimdiye kadarki raporlar; sonraki ajanlar da görür
         for _ in range(MAX_ROUNDS):
             out = await llm_trace.call("asistan", llm, [
-                SystemMessage(ASSISTANT_PROMPT.format(now=now_text())), *history, *new, *warning], AGENT_TIMEOUT)
+                SystemMessage(ASSISTANT_PROMPT.format(now=now_text())), *history, *new, *warning], AGENT_TIMEOUT, [delegate])
             calls, warning = out.tool_calls or [], unreadable(out)
             if not calls and warning:
                 continue
@@ -139,7 +140,8 @@ class TeamAssistant:
             ready = [c for c in calls if c["id"] not in texts]
             for c in calls:
                 if c["id"] in texts:
-                    logger.info(f"[{c['args'].get('agent')}] bekletildi, {c['args'].get('waits_for')} raporu bekleniyor: {c['args'].get('work')}")
+                    with flow_trace.span("hold", str(c["args"].get("agent")), **c["args"]) as got:
+                        got["report"] = texts[c["id"]]
             # Farklı ajanlar aynı anda, aynı ajanın çağrıları sırayla çalışır.
             groups: Dict[str, List[dict]] = {}
             for c in ready:
@@ -148,7 +150,8 @@ class TeamAssistant:
             async def run_group(domain: str, group: List[dict]) -> None:
                 seen = list(reports)
                 for c in group:
-                    texts[c["id"]] = await self._run_agent(domain, c["args"] or {}, message, turns, seen, done, reply)
+                    with flow_trace.span("agent", domain, **c["args"] or {}) as got:
+                        texts[c["id"]] = got["report"] = await self._run_agent(domain, c["args"] or {}, message, turns, seen, done, reply)
                     seen.append(texts[c["id"]])
 
             await asyncio.gather(*(run_group(d, g) for d, g in groups.items()))
@@ -170,19 +173,18 @@ class TeamAssistant:
         def system(_: Iterable[str]) -> str:
             return AGENT_PROMPT.format(guide=self.domain_prompts[domain], now=now_text())
 
-        own.queries = [str(q) for q in args.get("tool_searches") or []] or [work]
-        reply.jobs.append(Job(domain, work, own))
+        queries = [str(q) for q in args.get("tool_searches") or []] or [work]
         new: List[BaseMessage] = [HumanMessage(
             f"Önceki konuşma:\n{history_text(turns)}\n\nKullanıcının son mesajı:\n{message}\n\n"
             f"Bu mesajda ajanların şimdiye kadarki raporları:\n{chr(10).join(reports) or '-'}\n\nSANA VERİLEN İŞ:\n{work}")]
-        logger.info(f"[{domain}] {work} | arama: {own.queries}")
+        logger.info(f"[{domain}] {work} | arama: {queries}")
         try:
-            await run_loop(f"ajan {domain}", self.llm, system, [], new, dict.fromkeys(await find(own.queries)), done, own, find)
+            await run_loop(f"ajan {domain}", self.llm, system, [], new, dict.fromkeys(await find(queries)), done, own, find)
             own.text = new[-1].content
         except Exception as exc:        # diğer ajanların sonucu kaybolmasın; yapılan çağrılar raporda kalır
             logger.warning(f"[{domain}] {type(exc).__name__}: {exc}")
             reply.error = own.error = f"{domain}: {type(exc).__name__}: {exc}"
-        reply.queries += own.queries
+        reply.queries += queries
         reply.calls += own.calls
         reply.questions += own.questions
         reply.bound_tools = list(dict.fromkeys([*reply.bound_tools, *own.bound_tools]))

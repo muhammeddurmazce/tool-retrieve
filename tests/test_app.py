@@ -13,6 +13,14 @@ from app import App, make_server  # noqa: E402
 from team import TeamAssistant  # noqa: E402
 
 
+def trace(state):
+    """İz olayları: adım kimliği -> açılışı ve kapanışı birleşmiş adım."""
+    steps = {}
+    for e in state["events"]:
+        steps.setdefault(e["id"], {}).update({k: v for k, v in e.items() if k != "t"})
+    return steps
+
+
 class AppTests(unittest.TestCase):
     def start(self, **scripts):
         self.llm = RoutedLLM(**scripts)
@@ -42,24 +50,37 @@ class AppTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("mesaj bitmedi")
 
-    def test_reply_jobs_and_history(self):
+    def test_trace_reply_and_history(self):
         ask = ("ask_user", {"tool_name": "send_email", "missing": ["adres"], "question": "Adres nedir?"})
         self.start(asistan=[ai(job("hr", "bakiyeyi getir"), job("mail", "mail at")), ai(text="12 gün; adres?"), ai(job("mail")), ai(text="gitti")],
                    hr=[ai(("get_leave_balance", {})), ai(text="tamam")],
                    mail=[ai(ask), ai(text="adres yok"), ai(("send_email", MAIL)), ai(text="tamam")])
         chat = self.call("/api/chats", {})[1]["id"]
         first = self.say(chat, "bakiyemi mail at")
-        jobs = {j["agent"]: j for j in first["details"]["jobs"]}
-        self.assertEqual((first["reply"], first["details"]["questions"]), ("12 gün; adres?", 1))
-        self.assertEqual((jobs["hr"]["work"], jobs["hr"]["queries"], jobs["hr"]["calls"][0]["status"]), ("bakiyeyi getir", ["x"], "ok"))
-        self.assertEqual((jobs["mail"]["calls"], jobs["mail"]["questions"]), ([], ["Adres nedir?"]))
-        self.assertEqual(self.say(chat, "a@sirket.com")["details"]["jobs"][0]["calls"][0]["tool"], "send_email")
+        self.assertEqual((first["reply"], first["questions"]), ("12 gün; adres?", 1))
+        steps = trace(first)
+        self.assertEqual([s["title"] for s in steps.values() if s["parent"] is None and s["kind"] == "model"], ["asistan", "asistan"])
+        agents = {s["title"]: s for s in steps.values() if s["kind"] == "agent"}
+        self.assertEqual(agents["hr"]["sent"]["work"], "bakiyeyi getir")
+        inside = {a: [(s["kind"], s["title"]) for s in steps.values() if s["parent"] == agents[a]["id"]] for a in agents}
+        self.assertEqual(inside["hr"], [("model", "ajan hr"), ("tool", "get_leave_balance"), ("model", "ajan hr")])     # aynı anda çalışan ajanlar karışmaz
+        self.assertEqual(inside["mail"], [("model", "ajan mail"), ("tool", "ask_user"), ("model", "ajan mail")])
+        tool = next(s for s in steps.values() if s["title"] == "get_leave_balance")
+        self.assertEqual((tool["received"]["status"], "12 gün" in tool["received"]["output"]), ("ok", True))
+        self.assertIn("12 gün", agents["hr"]["received"]["report"])
+        model = next(s for s in steps.values() if s["title"] == "ajan hr")
+        self.assertIn("KILAVUZ-hr", model["sent"]["messages"][0]["content"])
+        self.assertEqual([t["name"] for t in model["sent"]["tools"]], ["get_leave_balance", "find_tools", "ask_user"])
+        self.assertEqual(model["received"]["tool_calls"], [{"name": "get_leave_balance", "args": {}}])
+        second = trace(self.say(chat, "a@sirket.com"))
+        self.assertIn("send_email", [s["title"] for s in second.values()])
         self.assertEqual(len(self.app.chats[chat].conversation.turns), 2)
 
     def test_model_error_is_shown(self):
         self.start(asistan=[TimeoutError("yanıt yok")])
         state = self.say(self.call("/api/chats", {})[1]["id"], "m")
-        self.assertIn("TimeoutError", state["details"]["error"])
+        self.assertIn("TimeoutError", state["error"])
+        self.assertIn("TimeoutError", next(iter(trace(state).values()))["received"]["error"])
         self.assertIn("yarıda kesildi", state["reply"])
 
     def test_bad_requests_and_new_chat(self):

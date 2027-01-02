@@ -8,6 +8,7 @@ Projedeki bütün LLM çağrıları call() üzerinden yapılır. Davranış değ
   çıktısını terminale de basar (--llm-output hata|hepsi|kapali). Hatalı öğelerde prompt da
   dosyaya yazılır.
 - main.py ve app.py için LLM_TRACE=1: her çıktı geldiği anda terminale basılır.
+- Arayüzün akış izi (flow_trace) açıksa giden mesajlar ve araç tanımları da oraya yazılır.
 
 Çıktı kesilmez ve temizlenmez: <think> bölümü ve bozuk JSON olduğu gibi görünür.
 """
@@ -20,8 +21,11 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+import flow_trace
 import run_log
 
 OUTPUT_MODES = ("hata", "hepsi", "kapali")
@@ -79,8 +83,21 @@ def _fill(rec: LLMCall, out: Any) -> None:
     rec.finish_reason = str((getattr(out, "response_metadata", None) or {}).get("finish_reason") or "")
 
 
-async def call(step: str, llm: Any, payload: Any, timeout: float) -> Any:
-    """asyncio.wait_for(llm.ainvoke(payload), timeout) ile aynı; ek olarak kaydeder."""
+async def call(step: str, llm: Any, payload: Any, timeout: float, tools: Sequence[Any] = ()) -> Any:
+    """asyncio.wait_for(llm.ainvoke(payload), timeout) ile aynı; ek olarak kaydeder. tools: llm'e bağlı araçlar, yalnızca iz için."""
+    if flow_trace.active():
+        with flow_trace.span("model", step, messages=_prompt(payload), tools=[convert_to_openai_tool(t)["function"] for t in tools]) as got:
+            out = await _recorded(step, llm, payload, timeout)
+            rec, usage = LLMCall(step), getattr(out, "usage_metadata", None) or {}
+            _fill(rec, out)
+            got.update(text=rec.output, reasoning=rec.reasoning, tool_calls=rec.tool_calls, invalid_tool_calls=rec.invalid_tool_calls,
+                       finish_reason=rec.finish_reason, tokens_in=usage.get("input_tokens"), tokens_out=usage.get("output_tokens"),
+                       model=(getattr(out, "response_metadata", None) or {}).get("model_name"))
+            return out
+    return await _recorded(step, llm, payload, timeout)
+
+
+async def _recorded(step: str, llm: Any, payload: Any, timeout: float) -> Any:
     sink, live = _calls.get(), os.getenv("LLM_TRACE") == "1"
     if sink is None and not live:
         return await asyncio.wait_for(llm.ainvoke(payload), timeout=timeout)

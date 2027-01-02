@@ -29,6 +29,21 @@ okunamayan model yanıtı yeniden istenir. Son yanıt yazılamadan kesilirse kul
 - Ham araç çıktıları sonraki ajanlara ve 5 tur boyunca geçmişe taşınır; uzun çıktılı araçlarda context'i büyütür.
 - `prompts/` içindeki kılavuzlar temsilidir.
 
+## Akış izi
+
+Arayüzün sağ yarısı seçili mesajın bütün adımlarını çalışırken gösterir. Ajanın adımları kendi kutusunun içindedir; bir adıma
+tıklayınca giden ve gelen veri kesilmeden açılır.
+
+| Adım | Giden | Gelen |
+| --- | --- | --- |
+| Asistanın kararı, ajan modeli | sistem promptu, bütün mesajlar, bağlı araçların tanımları | yanıt, araç çağrıları, varsa düşünme metni, token |
+| Ajan | verilen iş ve arama ifadeleri | asistana dönen rapor |
+| Araç araması | embedding modeline giden metin | bulunan araçlar, skorları, eşleşen metin; bağlananlar |
+| Araç çağrısı | argümanlar | ham çıktı ve durum |
+
+İz yalnızca arayüzde tutulur, diske yazılmaz. Kılavuzlar ve mesajlar olduğu gibi göründüğü için arayüz varsayılan olarak
+yalnızca bu bilgisayardan açılır (`--host`).
+
 ## Dosyalar
 
 | Dosya | İçerik |
@@ -37,7 +52,8 @@ okunamayan model yanıtı yeniden istenir. Son yanıt yazılamadan kesilirse kul
 | `agent.py` | Ajanın araç döngüsü; ayrıca karşılaştırma için ajansız tek döngülü asistan |
 | `prompts/` | Alan kılavuzları |
 | `retriever.py`, `tools_pool.py` | Araç araması ve 102 sahte araç |
-| `app.py`, `ui.html` | Web arayüzü: sohbet, canlı akış izi, ajanlara verilen işler ve sonuçları |
+| `app.py`, `ui.html` | Web arayüzü: solda sohbet, sağda canlı akış izi |
+| `flow_trace.py` | Akış izi: her katmana giden ve ondan gelen veri |
 | `main.py` | Konsol sohbeti |
 | `evals/run.py` | Kısmi başarı, çok turlu ve uçtan uca senaryolar; mesaj başına maliyeti yazar |
 | `evals/many_requests.py`, `evals/domain_rules.py` | Beş-altı istekli mesajlar; alan kılavuzlarına uyma |

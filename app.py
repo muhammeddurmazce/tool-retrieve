@@ -4,12 +4,12 @@ Web arayüzü: sohbet + akış izi.
     python app.py                # http://127.0.0.1:8765
     python app.py --port 9000
 
-Sol tarafta sohbet, sağda seçili mesajın canlı izi ve ajanlara verilen işler görünür. "Yeni sohbet" geçmişi sıfırlar.
+Solda sohbet, sağda seçili mesajın akışı görünür: asistan, ajanlar, araç araması, model ve araç çağrıları; her birine giden
+ve ondan gelen veriyle, çalışırken (flow_trace.py). "Yeni sohbet" geçmişi sıfırlar.
 Sohbetler yalnızca bellekte tutulur. Ek kütüphane gerektirmez (http.server + asyncio).
 """
 import argparse
 import asyncio
-import contextvars
 import json
 import logging
 import sys
@@ -21,7 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from agent import Conversation, Reply
+import flow_trace
+from agent import Conversation
 from team import TeamAssistant
 
 UI_FILE = Path(__file__).with_name("ui.html")
@@ -43,16 +44,16 @@ class Run:
     events: List[Dict[str, Any]] = field(default_factory=list)
     done: bool = False
     reply: Optional[str] = None
-    details: Optional[Dict[str, Any]] = None
+    questions: int = 0
     error: Optional[str] = None
 
-    def add_event(self, text: str, level: str) -> None:
-        self.events.append({"t": round(time.time() - self.started, 2), "level": level, "text": text})
+    def add_event(self, event: Dict[str, Any]) -> None:
+        self.events.append({"t": round(time.time() - self.started, 2), **event})
 
     def snapshot(self, since: int) -> Dict[str, Any]:
         done = self.done            # önce okunur: bittiyse olayların hepsi listededir
         events = self.events[since:]
-        return {"events": events, "next": since + len(events), "done": done, "reply": self.reply, "details": self.details,
+        return {"events": events, "next": since + len(events), "done": done, "reply": self.reply, "questions": self.questions,
                 "error": self.error, "elapsed": round(time.time() - self.started, 1)}
 
 
@@ -61,27 +62,6 @@ class Chat:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     conversation: Conversation = field(default_factory=Conversation)
     busy: bool = False
-
-
-# Günlük kayıtları o anda işlenen mesajın izine de yazılır. Değişken asyncio görevlerine kopyalandığı için aynı anda
-# çalışan ajanların kayıtları da doğru mesaja düşer.
-current_run: contextvars.ContextVar[Optional[Run]] = contextvars.ContextVar("current_run", default=None)
-
-
-class TraceHandler(logging.Handler):
-    def emit(self, record: logging.LogRecord) -> None:
-        run = current_run.get()
-        if run is not None and not record.name.startswith(NOISY_LOGGERS):
-            run.add_event(record.getMessage().strip(), record.levelname)
-
-
-def reply_details(reply: Reply) -> Dict[str, Any]:
-    """Arayüzdeki 'Ajanlara verilen işler' bölümü."""
-    return {"error": reply.error, "questions": len(reply.questions), "jobs": [
-        {"agent": j.agent, "work": j.work, "queries": j.reply.queries, "bound_tools": j.reply.bound_tools,
-         "calls": [{"tool": c.tool_name, "status": c.status, "args": c.args, "output": c.output} for c in j.reply.calls],
-         "questions": [q.get("question", "") for q in j.reply.questions], "note": j.reply.text, "error": j.reply.error}
-        for j in reply.jobs]}
 
 
 class App:
@@ -129,15 +109,15 @@ class App:
         return run
 
     async def _process(self, chat: Chat, run: Run) -> None:
-        current_run.set(run)
+        flow_trace.listen(run.add_event)
         try:
             logger.info(f"[Kullanıcı] {run.message}")
             reply = await self.assistant.handle(run.message, chat.conversation)
             logger.info(f"[Yanıt] {reply.text}")
-            run.reply, run.details = reply.text, reply_details(reply)
+            run.reply, run.questions, run.error = reply.text, len(reply.questions), reply.error
         except Exception as exc:        # arayüz beklemede kalmasın
             logger.exception("Mesaj işlenemedi")
-            run.reply, run.error = "Bir hata oluştu; ayrıntılar akış izinde.", f"{type(exc).__name__}: {exc}"
+            run.reply, run.error = "Bir hata oluştu; nedeni akış izinde.", f"{type(exc).__name__}: {exc}"
         finally:
             chat.busy = False
             run.done = True
@@ -204,7 +184,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[logging.StreamHandler(sys.stdout), TraceHandler()])
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     for name in NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
     print("Asistan hazırlanıyor (araç indeksi yükleniyor)...")
