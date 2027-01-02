@@ -116,8 +116,8 @@ def measure(cls) -> None:
     """Mesaj başına maliyeti kaydeder; yanıt denetçisinin çağrıları sayılmaz."""
     llm_call, handle = llm_trace.call, cls.handle_message_detailed
 
-    async def call(step, llm, payload, timeout):
-        out = await llm_call(step, llm, payload, timeout)
+    async def call(step, llm, payload, timeout, *args):
+        out = await llm_call(step, llm, payload, timeout, *args)
         if step != "yanıt denetimi":
             usage = getattr(out, "usage_metadata", None) or {}
             COST["calls"] += 1

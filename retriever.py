@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+import flow_trace
 from config import get_embeddings
 from tools_pool import ALL_TOOLS, TOOL_DOMAINS, build_tool_documents_by_domain
 
@@ -118,8 +119,7 @@ class DomainToolRetriever:
         logger.info(f"[Tool RAG] {len(texts) - len(missing)} vektör önbellekten, {len(missing)} vektör yeni hesaplandı.")
         return [cache[k] for k in keys]
 
-    async def _embed_queries(self, queries: List[str]) -> np.ndarray:
-        texts = [f"Instruct: {self.query_instruction}\nQuery: {q}" if self.query_instruction else q for q in queries]
+    async def _embed_queries(self, texts: List[str]) -> np.ndarray:
         vectors = await asyncio.gather(*(self.embeddings.aembed_query(t) for t in texts))
         return self._normalize(np.asarray(vectors, dtype=np.float32))
 
@@ -137,6 +137,14 @@ class DomainToolRetriever:
         return [ToolSearchHit(n, TOOL_DOMAINS[n], best[n][0], self._doc_texts[best[n][1]])
                 for n in ranked if domain or best[n][0] >= self.min_score]
 
+    def _merge(self, candidates: Dict[str, List[ToolSearchHit]]) -> Tuple[List[str], List[str]]:
+        """Bütün ifadelerin araçları, skora göre: (bağlanacaklar, sınır nedeniyle atlananlar)"""
+        scores: Dict[str, float] = {}
+        for hit in (h for hits in candidates.values() for h in hits):
+            scores[hit.tool_name] = max(scores.get(hit.tool_name, 0.0), hit.score)
+        names = sorted(scores, key=lambda n: scores[n], reverse=True)
+        return names[:self.max_selected_tools], names[self.max_selected_tools:]
+
     async def retrieve(self, task: str, queries: Optional[List[str]] = None, domain: Optional[str] = None) -> ToolRetrievalResult:
         """İfadelerin araçlarını bulur. Boş ve tekrar eden ifadeler atlanır; hiç ifade kalmazsa task ile aranır."""
         cleaned = [q.strip() for q in queries or [] if q and q.strip()] or [q for q in [task.strip()] if q]
@@ -146,13 +154,13 @@ class DomainToolRetriever:
         if not unique:
             return ToolRetrievalResult()
 
-        vectors = await self._embed_queries(list(unique.values()))
-        candidates = {q: self._search(v, domain) for q, v in zip(unique.values(), vectors)}
-        scores: Dict[str, float] = {}
-        for hit in (h for hits in candidates.values() for h in hits):
-            scores[hit.tool_name] = max(scores.get(hit.tool_name, 0.0), hit.score)
-        names = sorted(scores, key=lambda n: scores[n], reverse=True)
-        names, dropped = names[:self.max_selected_tools], names[self.max_selected_tools:]
+        texts = [f"Instruct: {self.query_instruction}\nQuery: {q}" if self.query_instruction else q for q in unique.values()]
+        with flow_trace.span("search", domain or "bütün alanlar", queries=list(unique.values()), embedding_texts=texts) as got:
+            vectors = await self._embed_queries(texts)
+            candidates = {q: self._search(v, domain) for q, v in zip(unique.values(), vectors)}
+            names, dropped = self._merge(candidates)
+            got.update(bound=names, dropped=dropped, candidates={q: [
+                {"tool": h.tool_name, "score": round(h.score, 3), "matched_text": h.matched_text} for h in hits] for q, hits in candidates.items()})
         if dropped:
             logger.warning(f"[Tool RAG] max_selected_tools sınırı nedeniyle atlanan araçlar: {dropped}")
         logger.info(f"[Tool RAG | {domain or 'bütün alanlar'}] {self.tool_count} araçtan {len(names)}: {', '.join(names) or '-'}")

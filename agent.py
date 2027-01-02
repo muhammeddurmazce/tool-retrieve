@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
+import flow_trace
 import llm_trace
 from config import get_main_llm, get_router_llm
 from retriever import DomainToolRetriever
@@ -90,15 +91,6 @@ class Reply:
     calls: List[ToolCall] = field(default_factory=list)
     questions: List[Dict[str, Any]] = field(default_factory=list)
     error: Optional[str] = None         # model yanıt vermediyse neden
-    jobs: List["Job"] = field(default_factory=list)     # ajanlı yapıda verilen işler, veriliş sırasıyla
-
-
-@dataclass
-class Job:
-    """Bir ajana verilen iş; reply o ajanın kendi sonucudur."""
-    agent: str
-    work: str
-    reply: Reply
 
 
 @dataclass
@@ -192,7 +184,8 @@ async def run_loop(step: str, llm: Any, system: Callable[[Iterable[str]], str], 
     for _ in range(MAX_ROUNDS):
         reply.bound_tools = list(dict.fromkeys([*reply.bound_tools, *bound]))
         tools = [*(ALL_TOOLS[n] for n in bound), find_tools, ask_user]
-        out = await llm_trace.call(step, llm.bind_tools(tools), [SystemMessage(system(bound)), *history, *new, *warning], AGENT_TIMEOUT)
+        out = await llm_trace.call(step, llm.bind_tools(tools), [SystemMessage(system(bound)), *history, *new, *warning],
+                                   AGENT_TIMEOUT, tools)
         calls, warning = out.tool_calls or [], unreadable(out)
         if not calls and warning:
             continue
@@ -202,17 +195,19 @@ async def run_loop(step: str, llm: Any, system: Callable[[Iterable[str]], str], 
         results = []
         for c in calls:
             name, args = c["name"], c["args"] or {}
-            if name == "find_tools":
-                found = await find([str(args.get("need", ""))])
-                bound.update(dict.fromkeys(found))
-                text = "Bağlandı: " + ", ".join(found) if found else "Uygun araç bulunamadı."
-            elif name == "ask_user":
-                reply.questions.append(args)
-                text = "Soru not edildi. Bilgisi tam olan işleri bitir, soruyu son yanıtında yaz."
-            else:
-                call = await run_tool(name, args, bound, done)
-                reply.calls.append(call)
-                text = call.output
+            with flow_trace.span("tool", name, args=args) as got:
+                if name == "find_tools":
+                    found = await find([str(args.get("need", ""))])
+                    bound.update(dict.fromkeys(found))
+                    text = "Bağlandı: " + ", ".join(found) if found else "Uygun araç bulunamadı."
+                elif name == "ask_user":
+                    reply.questions.append(args)
+                    text = "Soru not edildi. Bilgisi tam olan işleri bitir, soruyu son yanıtında yaz."
+                else:
+                    call = await run_tool(name, args, bound, done)
+                    reply.calls.append(call)
+                    text, got["status"] = call.output, call.status
+                got["output"] = text
             logger.info(f"[{step}] {name}({args}) -> {text}")
             results.append(ToolMessage(text, tool_call_id=c["id"]))
         new += [AIMessage(clean_thinking(out.content), tool_calls=calls), *results]

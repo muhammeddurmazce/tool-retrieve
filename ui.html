@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kurumsal Asistan</title>
 <style>
-  :root {
+  :root { color-scheme: light;
     --bg: #f5f6f8; --panel: #ffffff; --border: #dfe3e8; --text: #1f2933; --muted: #6b7785;
     --accent: #2f6fde; --user: #2f6fde; --asst-bg: #f0f2f5;
     --t-asst: #1d4ed8; --t-rag: #7c3aed; --t-act: #b45309; --t-obs: #047857; --t-warn: #b91c1c;
@@ -46,32 +46,40 @@
   #side .head h2 { font-size: 14px; margin: 0; font-weight: 600; white-space: nowrap; }
   #side .head .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #sideBody { flex: 1; overflow-y: auto; padding: 8px 16px 16px; }
-  details { border: 1px solid var(--border); border-radius: 8px; margin-top: 10px; }
-  details > summary { cursor: pointer; padding: 8px 12px; font-weight: 600; user-select: none; }
-  details .inner { padding: 0 12px 10px; }
-  #trace { font: 12px/1.45 var(--mono); }
-  .line { white-space: pre-wrap; word-break: break-word; padding: 1px 0; display: flex; gap: 8px; }
-  .line .ts { color: #9aa5b1; flex: none; width: 46px; text-align: right; }
-  .line .tx { flex: 1; }
-  .line.asst .tx { color: var(--t-asst); }
-  .line.rag .tx { color: var(--t-rag); }
-  .line.act .tx { color: var(--t-act); font-weight: 600; }
-  .line.obs .tx { color: var(--t-obs); }
-  .line.warn .tx { color: var(--t-warn); }
-  .line.user .tx { color: var(--text); font-weight: 600; }
-  .task { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-top: 8px; }
-  .task .top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-  .task .agent { font-weight: 600; }
-  .st { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #eceff3; }
+  #sideBody button.small { font-size: 12px; padding: 2px 8px; }
+  #totals { color: var(--muted); font-size: 12px; margin: 4px 0 2px; min-height: 18px; }
+  details > summary { cursor: pointer; user-select: none; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "▸"; color: var(--muted); flex: none; width: 10px; }
+  details[open] > summary::before { content: "▾"; }
+  .node { border: 1px solid var(--border); border-left: 4px solid var(--kind, #9aa5b1); border-radius: 6px; margin-top: 6px; background: #fff; }
+  .node > summary { display: flex; gap: 6px; align-items: baseline; padding: 5px 8px; }
+  .node > summary .name { font-weight: 600; white-space: nowrap; }
+  .node > summary .brief { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #46525f; font-size: 12.5px; }
+  .node > summary .num { flex: none; color: var(--muted); font: 11px var(--mono); }
+  .node.model { --kind: var(--t-asst); } .node.agent { --kind: #0f766e; background: #fafcfc; } .node.search { --kind: var(--t-rag); }
+  .node.tool { --kind: var(--t-act); } .node.hold { --kind: #a16207; } .node.edge { --kind: #1f2933; }
+  .node.failed { --kind: var(--t-warn); }
+  .body { padding: 0 8px 6px 20px; }
+  .kids { padding: 0 8px 0 14px; }
+  .part { margin-top: 6px; }
+  .dir { font-size: 11px; font-weight: 700; letter-spacing: .04em; color: var(--muted); margin-top: 8px; }
+  .box { font: 12px/1.45 var(--mono); background: #f7f8fa; border-radius: 4px; padding: 5px 7px; margin-top: 3px; white-space: pre-wrap;
+         word-break: break-word; max-height: 420px; overflow-y: auto; }
+  .sub2 { margin-top: 3px; font-size: 12.5px; }
+  .sub2 > summary { display: flex; gap: 6px; align-items: baseline; }
+  .sub2 > summary .brief { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .role { font: 11px var(--mono); padding: 0 5px; border-radius: 3px; background: #e6ebf1; white-space: nowrap; }
+  table.hits { border-collapse: collapse; font-size: 12px; margin-top: 3px; width: 100%; }
+  table.hits td { border-top: 1px solid var(--border); padding: 2px 8px 2px 0; vertical-align: top; }
+  table.hits td:first-child { font-family: var(--mono); white-space: nowrap; }
+  .st { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #eceff3; white-space: nowrap; }
   .st.ok { background: #dcf5e7; color: #046c3f; }
   .st.wait { background: #fff4d6; color: #8a5a00; }
   .st.fail { background: #fde2e2; color: #a11; }
-  .kv { font-size: 12.5px; margin-top: 3px; }
-  .kv b { color: var(--muted); font-weight: 600; }
-  .call { font: 12px/1.45 var(--mono); background: #f7f8fa; border-radius: 4px; padding: 4px 6px; margin-top: 4px;
-          white-space: pre-wrap; word-break: break-word; }
+  .st.run { background: #e0ebff; color: #1d4ed8; }
   .muted { color: var(--muted); }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
                               #chat { border-right: none; border-bottom: 1px solid var(--border); } }
 </style>
 </head>
@@ -94,8 +102,9 @@
 <section id="side">
 <div class="head"><h2>Akış izi</h2><span class="sub" id="traceTitle">Henüz mesaj yok</span></div>
 <div id="sideBody">
-<details open id="traceBox"><summary>İz (canlı)</summary><div class="inner" id="trace"><span class="muted">—</span></div></details>
-<details open id="detailBox"><summary>Ajanlara verilen işler</summary><div class="inner" id="details"><span class="muted">—</span></div></details>
+<div id="totals"></div>
+<button class="small" id="openAll">Hepsini aç</button> <button class="small" id="closeAll">Hepsini kapat</button>
+<div id="trace"><span class="muted">Bir mesaj gönderince her katmana giden ve ondan gelen veri burada görünür.</span></div>
 </div>
 </section>
 </main>
@@ -103,7 +112,7 @@
 const $ = (id) => document.getElementById(id);
 let convId = null;
 let busy = false;
-let turns = [];          // {msg, events:[], details, reply, error, elapsed, userEl}
+let turns = [];          // {msg, events:[], reply, questions, error, elapsed, done, userEl}
 const AGENTS = {hr: "İK", mail: "E-posta", finance: "Finans", it: "IT", office: "Ofis"};
 let selected = -1;
 
@@ -121,12 +130,10 @@ async function api(method, url, body) {
   return data;
 }
 
-function setInfo(details) {
-  const n = turns.length;
-  let html = `Sohbet <code>${esc(convId || "-")}</code> · ${n} tur`;
-  const asked = details ? details.questions : 0;
-  if (asked) html += `<span class="badge">${asked} soru yanıtını bekliyor</span>`;
-  $("convInfo").innerHTML = html;
+function setInfo() {
+  const n = turns.length, asked = n ? turns[n - 1].questions : 0;
+  $("convInfo").innerHTML = `Sohbet <code>${esc(convId || "-")}</code> · ${n} tur` +
+    (asked ? `<span class="badge">${asked} soru yanıtını bekliyor</span>` : "");
 }
 
 async function newConversation() {
@@ -138,9 +145,9 @@ async function newConversation() {
   $("messages").appendChild(Object.assign(document.createElement("div"),
     {className: "empty", innerHTML: "Yeni sohbet başladı. Önceki konuşma bağlamı sıfırlandı."}));
   $("trace").innerHTML = '<span class="muted">—</span>';
-  $("details").innerHTML = '<span class="muted">—</span>';
+  $("totals").textContent = "";
   $("traceTitle").textContent = "Henüz mesaj yok";
-  setInfo(null);
+  setInfo();
   $("input").focus();
 }
 
@@ -155,61 +162,153 @@ function addBubble(cls, html, meta) {
   return el;
 }
 
-function lineClass(ev) {
-  const t = ev.text;
-  if (ev.level === "WARNING" || ev.level === "ERROR") return "warn";
-  if (t.startsWith("[Kullanıcı]")) return "user";
-  if (t.startsWith("[Yanıt]")) return "asst";
-  if (t.startsWith("[Tool RAG")) return "rag";
-  if (t.startsWith("[ajan ")) return "obs";     // ajanın araç çağrısı ve sonucu
-  return "act";                                 // asistanın ajana verdiği iş
+// ---------------------------------------------------------------- akış izi
+// Sunucu her adım için iki olay yollar: açılış {id, parent, kind, title, sent, t} ve kapanış {id, received, seconds}.
+let nodes = new Map();      // seçili mesajın adımları: id -> {…olay, el, body, kids}
+let rounds = 0;             // asistanın kaçıncı kararı
+
+const pretty = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
+const oneLine = (v) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 220);
+const agentName = (a) => AGENTS[a] || a;
+const box = (v) => `<div class="box">${esc(pretty(v))}</div>`;
+const dir = (text) => `<div class="dir">${text}</div>`;
+function fold(head, brief, content, open) {
+  return `<details class="sub2"${open ? " open" : ""}><summary>${head}<span class="brief">${esc(oneLine(brief))}</span></summary>${content}</details>`;
+}
+function callsText(calls) { return calls.map(c => `${c.name}(${JSON.stringify(c.args)})`).join("\n"); }
+
+const ROLES = {system: "sistem promptu", human: "kullanıcı / görev", ai: "modelin önceki yanıtı", tool: "araç / ajan sonucu"};
+const VIEWS = {
+  model: {
+    name: n => n.title === "asistan" ? `Asistan · ${n.round}. karar` : "Ajan modeli",
+    brief: n => {
+      const r = n.received;
+      if (!r) return `${n.sent.messages.length} mesaj, ${n.sent.tools.length} araç gönderildi`;
+      const jobs = (r.tool_calls || []).filter(c => c.name === "delegate").map(c => agentName(c.args.agent));
+      if (jobs.length) return "iş verdi: " + jobs.join(", ");
+      return (r.tool_calls || []).length ? "çağırdı: " + r.tool_calls.map(c => c.name).join(", ") : "yanıt: " + (r.text || "");
+    },
+    sent: n => {
+      const ms = n.sent.messages;
+      return ms.map((m, i) => fold(`<span class="role">${ROLES[m.role] || esc(m.role)}</span>`, m.content || callsText(m.tool_calls || []),
+          (m.content ? box(m.content) : "") + (m.tool_calls ? box(callsText(m.tool_calls)) : ""), i === ms.length - 1 && i > 0)).join("") +
+        fold(`<span class="role">bağlı araçlar (${n.sent.tools.length})</span>`, n.sent.tools.map(t => t.name).join(", "),
+          n.sent.tools.map(t => fold(`<b>${esc(t.name)}</b>`, t.description, box(t))).join(""));
+    },
+    received: r => (r.reasoning ? fold('<span class="role">düşünme</span>', r.reasoning, box(r.reasoning)) : "") +
+      (r.text ? box(r.text) : "") +
+      (r.tool_calls || []).map(c => `<div class="part"><b>${esc(c.name)}</b>${box(c.args)}</div>`).join("") +
+      ((r.invalid_tool_calls || []).length ? `<div class="part"><b>Okunamayan çağrı</b>${box(r.invalid_tool_calls)}</div>` : "") +
+      `<div class="kv muted">${esc([r.model, r.finish_reason && "bitiş: " + r.finish_reason,
+        r.tokens_in != null && `${r.tokens_in} token girdi, ${r.tokens_out} token çıktı`].filter(Boolean).join(" · "))}</div>`,
+  },
+  agent: {
+    name: n => agentName(n.title) + " ajanı",
+    brief: n => n.sent.work,
+    sent: n => `<div class="kv"><b>Verilen iş:</b> ${esc(n.sent.work)}</div>
+<div class="kv"><b>Arama ifadeleri:</b> ${esc((n.sent.tool_searches || []).join(" | "))}</div>`,
+    received: r => fold('<span class="role">asistana dönen rapor</span>', r.report, box(r.report || "")),
+  },
+  hold: {
+    name: n => agentName(n.title) + " işi bekletildi",
+    brief: n => `${(n.sent.waits_for || []).map(agentName).join(", ")} raporu bekleniyor: ${n.sent.work}`,
+    sent: n => box(n.sent),
+    received: r => box(r.report || ""),
+  },
+  search: {
+    name: () => "Araç araması",
+    brief: n => n.received && n.received.bound ? `${n.received.bound.length} araç: ${n.received.bound.join(", ")}` : n.sent.queries.join(" | "),
+    sent: n => `<div class="kv"><b>Kapsam:</b> ${esc(agentName(n.title))}</div>` +
+      n.sent.embedding_texts.map(t => `<div class="part">Embedding modeline giden metin${box(t)}</div>`).join(""),
+    received: r => Object.entries(r.candidates || {}).map(([q, hits]) => `<div class="part"><b>${esc(q)}</b>
+<table class="hits">${hits.map(h => `<tr><td>${esc(h.tool)}</td><td>${h.score.toFixed(3)}</td><td class="muted">${esc(h.matched_text)}</td></tr>`).join("")}</table></div>`).join("") +
+      (r.bound ? `<div class="kv"><b>Bağlanan:</b> ${esc(r.bound.join(", ") || "-")}</div>` : "") +
+      ((r.dropped || []).length ? `<div class="kv"><b>Sınır nedeniyle atlanan:</b> ${esc(r.dropped.join(", "))}</div>` : ""),
+  },
+  tool: {
+    name: n => ({find_tools: "Ek araç araması", ask_user: "Kullanıcıya soru"})[n.title] || n.title,
+    brief: n => n.title === "ask_user" ? n.sent.args.question : n.received ? "→ " + (n.received.output || "") : JSON.stringify(n.sent.args),
+    sent: n => `<div class="kv"><b>${esc(n.title)}</b></div>` + box(n.sent.args),
+    received: r => box(r.output ?? ""),
+  },
+};
+
+const STATUS = {ok: ["ok", "yapıldı"], error: ["fail", "iş hatası"], tool_failed: ["fail", "araç hatası"], invalid_address: ["wait", "geçersiz adres"],
+                rejected: ["wait", "bağlı değil"], duplicate: ["wait", "zaten yapıldı"]};
+function descendants(n) { return [...nodes.values()].filter(x => x.parent === n.id); }
+function statusOf(n) {  // [sınıf, yazı]; boşsa gösterilmez
+  if (!n.received) return ["run", "çalışıyor"];
+  if (n.received.error) return ["fail", "hata"];
+  if (n.kind === "tool") return n.title === "ask_user" ? ["wait", "soruldu"] : STATUS[n.received.status] || null;
+  if (n.kind !== "agent") return null;
+  const kids = descendants(n).filter(k => k.received), tools = kids.filter(k => k.kind === "tool");
+  if (kids.some(k => k.kind !== "tool" && k.received.error)) return ["fail", "yarıda kesildi"];
+  if (tools.some(k => ["error", "tool_failed"].includes(k.received.status))) return ["fail", "hata var"];
+  if (tools.some(k => k.title === "ask_user")) return ["wait", "bilgi bekliyor"];
+  return tools.some(k => k.received.status === "ok") ? ["ok", "yapıldı"] : ["", "işlem yapılmadı"];
+}
+
+function drawHead(n) {
+  const status = statusOf(n), r = n.received || {};
+  n.el.classList.toggle("failed", !!status && status[0] === "fail");
+  n.el.firstElementChild.innerHTML = `<span class="name">${esc(VIEWS[n.kind].name(n))}</span>` +
+    (status ? `<span class="st ${status[0]}">${status[1]}</span>` : "") +
+    `<span class="brief">${esc(oneLine(r.error || VIEWS[n.kind].brief(n)))}</span>
+<span class="num">${r.tokens_in != null ? `${r.tokens_in}→${r.tokens_out} tk · ` : ""}${n.seconds != null ? n.seconds.toFixed(1) + " sn" : ""}</span>
+<span class="num" title="mesajdan bu yana">@${n.t.toFixed(1)}</span>`;
+}
+function drawBody(n) {  // kapalı adımın içeriği açılınca çizilir
+  if (!n.el.open) return;
+  const v = VIEWS[n.kind], r = n.received;
+  n.body.innerHTML = dir("GİDEN →") + v.sent(n);
+  n.tail.innerHTML = dir("← GELEN") + (r ? (r.error ? `<div class="kv" style="color:var(--t-warn)">${esc(r.error)}</div>` : "") + v.received(r) : '<span class="muted">Bekleniyor…</span>');
+}
+function addNode(ev) {
+  const el = document.createElement("details"), n = {...ev, el};
+  if (ev.kind === "model" && ev.title === "asistan") n.round = ++rounds;
+  el.className = "node " + ev.kind;
+  el.innerHTML = '<summary></summary><div class="body"></div><div class="kids"></div><div class="body"></div>';
+  n.body = el.children[1]; n.kids = el.children[2]; n.tail = el.children[3];
+  nodes.set(ev.id, n);
+  el.open = ev.kind === "agent";
+  el.addEventListener("toggle", () => drawBody(n));
+  (nodes.get(ev.parent)?.kids || $("trace")).appendChild(el);
+  return n;
+}
+function edgeNode(name, text) {  // akışın iki ucu: kullanıcının mesajı ve ona giden yanıt
+  const el = document.createElement("details");
+  el.className = "node edge";
+  el.innerHTML = `<summary><span class="name">${name}</span><span class="brief">${esc(oneLine(text))}</span></summary><div class="body">${box(text)}</div>`;
+  $("trace").appendChild(el);
+}
+function drawTotals() {
+  const all = [...nodes.values()], models = all.filter(n => n.kind === "model"), sum = k => models.reduce((a, n) => a + (n.received?.[k] || 0), 0);
+  const turn = turns[selected];
+  $("totals").textContent = [`${models.length} model çağrısı`, `${sum("tokens_in").toLocaleString("tr")} token girdi`,
+    `${sum("tokens_out").toLocaleString("tr")} token çıktı`, `${all.filter(n => n.kind === "search").length} arama`,
+    `${all.filter(n => n.kind === "tool").length} araç çağrısı`, turn.elapsed != null && `${turn.elapsed} sn`].filter(Boolean).join(" · ");
 }
 function renderTrace(i, onlyNew) {
   if (i !== selected) return;
-  const box = $("trace");
-  const turn = turns[i];
-  if (!onlyNew) { box.innerHTML = ""; turn.rendered = 0; }
-  if (!turn.events.length && !onlyNew) box.innerHTML = '<span class="muted">Bekleniyor…</span>';
-  const side = $("sideBody");
+  const turn = turns[i], side = $("sideBody");
   const atBottom = side.scrollTop + side.clientHeight >= side.scrollHeight - 30;
-  for (let k = turn.rendered || 0; k < turn.events.length; k++) {
-    if (k === 0) box.innerHTML = "";
-    const ev = turn.events[k];
-    const d = document.createElement("div");
-    d.className = "line " + lineClass(ev);
-    d.innerHTML = `<span class="ts">${ev.t.toFixed(1)}s</span><span class="tx">${esc(ev.text)}</span>`;
-    box.appendChild(d);
+  if (!onlyNew) {
+    nodes = new Map(); rounds = 0; turn.rendered = 0; turn.closed = false;
+    $("trace").innerHTML = "";
+    edgeNode("Kullanıcının mesajı", turn.msg);
+  }
+  for (const ev of turn.events.slice(turn.rendered)) {
+    const n = ev.kind ? addNode(ev) : Object.assign(nodes.get(ev.id), {received: ev.received, seconds: ev.seconds});
+    drawHead(n); drawBody(n);
   }
   turn.rendered = turn.events.length;
-  if (atBottom && !turn.details) side.scrollTop = side.scrollHeight;
-}
-
-function jobStatus(j) {  // [sınıf, yazı]
-  if (j.error) return ["fail", "yarıda kesildi"];
-  if (j.calls.some(c => ["error", "tool_failed"].includes(c.status))) return ["fail", "hata var"];
-  if (j.questions.length) return ["wait", "bilgi bekliyor"];
-  return j.calls.some(c => c.status === "ok") ? ["ok", "yapıldı"] : ["", "işlem yapılmadı"];
-}
-function renderDetails(i) {
-  if (i !== selected) return;
-  const turn = turns[i], box = $("details"), d = turn.details;
-  const error = turn.error || (d && d.error);
-  let html = error ? `<div class="kv" style="color:var(--t-warn)">${esc(error)}</div>` : "";
-  if (!d) {
-    box.innerHTML = html || '<span class="muted">İşlem sürüyor…</span>';
-    return;
+  if (turn.done && !turn.closed) {
+    turn.closed = true;
+    if (turn.error) edgeNode("Hata", turn.error);
+    edgeNode("Kullanıcıya giden yanıt", turn.reply || "");
   }
-  if (!d.jobs.length) html += '<div class="kv muted">Ajanlara iş verilmedi.</div>';
-  for (const j of d.jobs) {
-    const [cls, label] = jobStatus(j);
-    const row = (name, items) => items.length ? `<div class="kv"><b>${name}:</b> ${esc(items.join(" | "))}</div>` : "";
-    html += `<div class="task"><div class="top"><span class="agent">${esc(AGENTS[j.agent] || j.agent)}</span>
-<span class="st ${cls}">${label}</span></div>` +
-      row("Verilen iş", [j.work]) + row("Arama ifadeleri", j.queries) + row(`Bağlanan araçlar (${j.bound_tools.length})`, j.bound_tools) +
-      j.calls.map(c => `<div class="call">${esc(c.tool)} [${esc(c.status)}] ${esc(JSON.stringify(c.args))}\n→ ${esc(c.output)}</div>`).join("") +
-      row("Kullanıcıya soru", j.questions) + row("Ajanın notu", j.note ? [j.note] : []) + row("Hata", j.error ? [j.error] : []) + "</div>";
-  }
-  box.innerHTML = html + `<div class="kv muted" style="margin-top:8px">Süre: ${turn.elapsed ?? "-"} sn</div>`;
+  drawTotals();
+  if (onlyNew && atBottom) side.scrollTop = side.scrollHeight;
 }
 
 function selectTurn(i) {
@@ -218,14 +317,13 @@ function selectTurn(i) {
   turns[i].userEl.classList.add("selected");
   $("traceTitle").textContent = `Tur ${i + 1}: ${turns[i].msg}`;
   renderTrace(i, false);
-  renderDetails(i);
 }
 
 async function send(text) {
   if (busy || !text.trim()) return;
   busy = true; $("send").disabled = true; $("newChat").disabled = true;
   const i = turns.length;
-  const turn = {msg: text, events: [], details: null, reply: null, error: null};
+  const turn = {msg: text, events: [], reply: null, error: null, questions: 0, done: false};
   turns.push(turn);
   turn.userEl = addBubble("user", esc(text), "");
   turn.userEl.onclick = () => selectTurn(i);
@@ -240,7 +338,7 @@ async function send(text) {
       since = s.next;
       typing.innerHTML = `Çalışıyor… ${s.elapsed} sn`;
       if (s.done) {
-        turn.reply = s.reply; turn.details = s.details; turn.error = s.error; turn.elapsed = s.elapsed;
+        Object.assign(turn, {reply: s.reply, questions: s.questions, error: s.error, elapsed: s.elapsed, done: true});
         break;
       }
       await new Promise(r => setTimeout(r, 400));
@@ -249,12 +347,12 @@ async function send(text) {
     const el = addBubble("assistant" + (turn.error ? " error" : ""), fmtReply(turn.reply || ""),
                         `${turn.elapsed} sn · izi görmek için mesajınıza tıklayın`);
     el.onclick = () => selectTurn(i);
-    renderTrace(i, true); renderDetails(i); setInfo(turn.details);
+    renderTrace(i, true); setInfo();
   } catch (e) {
     typing.remove();
-    turn.error = e.message;
+    Object.assign(turn, {error: e.message, done: true});
     addBubble("assistant error", esc("Hata: " + e.message), "");
-    renderDetails(i);
+    renderTrace(i, true);
   } finally {
     busy = false; $("send").disabled = false; $("newChat").disabled = false;
     $("input").focus();
@@ -273,6 +371,9 @@ $("input").addEventListener("keydown", (e) => {
 function autoSize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; }
 $("input").addEventListener("input", autoSize);
 $("newChat").addEventListener("click", newConversation);
+const setAll = (open) => $("trace").querySelectorAll(".node").forEach(el => { el.open = open; });
+$("openAll").addEventListener("click", () => setAll(true));
+$("closeAll").addEventListener("click", () => setAll(false));
 
 newConversation().catch(e => { $("convInfo").textContent = "Sunucuya bağlanılamadı: " + e.message; });
 </script>
