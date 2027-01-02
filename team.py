@@ -53,8 +53,9 @@ Ajanlar:
   birine bildiriyorsa) önce ötekini ver, raporunu gördükten sonra bunu ver.
 - İşi kullanıcının sözleriyle ve verdiği bütün değerlerle yaz. Nasıl yapılacağını ajan bilir: kullanıcının istemediği
   içerik, ayrıntı, zaman veya koşul ekleme, metni ajan yerine yazma. Bilgisi eksik görünen işi de ver; gerekeni ajan sorar.
-- Ajanın bir kural nedeniyle yapmadığı ya da hata alan işi yeniden verme, başka yoldan deneme. Geçmişte yapılmış bir işi
-  kullanıcı açıkça istemedikçe tekrarlatma.
+- Bu mesajda bir ajanın kural nedeniyle yapmadığı ya da hata alan işi kendiliğinden yeniden verme, başka yoldan deneme.
+  Önceki mesajlarda yapılamamış bir işi kullanıcı yeniden isterse ver. Yapılmış bir işi kullanıcı açıkça istemedikçe
+  tekrarlatma.
 - Hiçbir ajanın alanına girmeyen işin yapılamadığını söyle, benzer başka bir işlem yaptırma.
 - Hepsi bitince son yanıtı yaz: ne yapıldı, ne yapılamadı ve neden, ne soruluyor. Yalnızca raporlardaki çağrılarda
   gördüğünü yapıldı say."""
